@@ -8,14 +8,16 @@ Valores entre `<chaves>` são placeholders que dependem do ambiente e precisam s
 
 ## Pré-requisitos
 
-1. **Docker** com `docker compose` instalado no host. **[confirmado]** (o projeto possui `docker-compose.yml` e `Dockerfile`).
-2. **Arquivo `.env`** configurado a partir de `.env.example`. Variáveis mínimas: **[confirmado]**
-   - `APP_URL` — deve incluir a porta (ex.: `http://localhost:8000`). Sem a porta, os redirecionamentos do Laravel quebram.
-   - `DOCKER_APP_PORT` (default `8080`) e `DOCKER_DB_PORT` (default `3307`).
-   - Banco de dados (`DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`).
+1. **Docker** com `docker compose` instalado no host. **[confirmado]** (o projeto possui `docker-compose.yml` e `docker/Dockerfile`).
+2. **Arquivo `.env`** configurado a partir de `.env.example` para uso local. Variáveis mínimas: **[confirmado]**
+   - `APP_ENV=dev`, `APP_DEBUG=true`, `APP_KEY`, `APP_URL` (URL pública do ambiente).
+   - Banco externo: `DB_CONNECTION`, `DB_HOST` (domínio DNS, nunca `mysql`/`db`), `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`.
+   - `SALAS_API_URL` — validada no boot do Laravel (obrigatória mesmo com `SALAS_USE_API=false`).
    - `senhaunica-socialite` (`SENHAUNICA_KEY`, `SENHAUNICA_SECRET`, `SENHAUNICA_CALLBACK_ID`).
    - `replicado` (`REPLICADO_HOST`, `REPLICADO_PORT`, `REPLICADO_DATABASE`, `REPLICADO_USERNAME`, `REPLICADO_PASSWORD`, `REPLICADO_SYBASE`).
    - `UNIDADE` — sigla da unidade usada nas consultas ao Replicado (referenciada como `env("UNIDADE")`). **[a confirmar]** (não encontrei o valor no `.env` local).
+
+O contrato completo de deploy (Portainer, NPM, banco externo, backup/restore) está em [`docs/deploy/README.md`](deploy/README.md).
 3. **Microserviço `alocacao-solver`** (Python/OR-Tools) em execução e alcançável pela URL de `ALOCACAO_SOLVER_URL`. **[confirmado]** — sem ele, o botão "Distribuir Turmas" falha no *health check* e não dispara o solver (existe fallback para a distribuição legada).
 4. **Acesso ao banco do Replicado** com usuário de leitura, para importação de turmas e atualização de inscritos (`estmtr`). **[confirmado]**
 5. **Usuário com papel `Administrador` ou `Operador`** — necessário para criar/editar semestres, importar, distribuir e reservar. Perfil `Observador` é somente leitura. **[confirmado]**
@@ -34,37 +36,29 @@ Valores entre `<chaves>` são placeholders que dependem do ambiente e precisam s
    ```
 
 3. Edite o `.env` conforme o item 2 de **Pré-requisitos**. **[confirmado]**
-4. Suba os containers:
+4. Suba a stack única (aplicação + worker), apontando para o banco externo do ambiente:
 
    ```bash
-   docker compose up -d --build
+   make up
    ```
 
-   O comando sobe: `app` (PHP-FPM), `nginx`, `mysql:5.7`, `redis` e `worker` (queue worker). **[confirmado]**
+   O comando sobe `app` (nginx + php-fpm) e `worker` (queue worker), ambos com a mesma imagem. **Não** há MySQL/Redis dentro da stack; o banco é externo, acessado por domínio.
 
-5. A aplicação fica em `http://localhost:${DOCKER_APP_PORT}`. **[confirmado]** — no `.env` local, `DOCKER_APP_PORT=8000` e `APP_URL=http://192.168.33.120:8000`. **[a confirmar]** para produção.
+5. Em deploy, o NPM encaminha `http://alocacao-<env>-web:8080` para a aplicação. A aplicação não publica portas no host. **[confirmado no contrato de deploy]**
 
-6. Comandos úteis (sempre como `www-data` para evitar erros de permissão): **[confirmado]**
+6. Comandos úteis (o container já roda como `www-data`): **[confirmado]**
 
    ```bash
-   # Logs
-   docker compose logs -f app
-
-   # Acessar o container
-   docker compose exec app bash
-
-   # Rodar comandos artisan
-   ./docker/exec-as-www-data.sh php artisan migrate
-   ./docker/exec-as-www-data.sh php artisan cache:clear
-
-   # Reiniciar as filas
-   ./docker/exec-as-www-data.sh php artisan queue:restart
-
-   # Parar tudo
-   docker compose down
+   make logs          # logs
+   make shell         # shell no container
+   make migrate       # migrations
+   make health        # valida /health
+   make db-check      # valida conexão com o banco externo
+   make backup-db     # backup padronizado
+   make down          # derruba a stack
    ```
 
-> **Regra de ouro:** nunca rode `queue:work` nem comandos artisan que toquem `storage/` sem `-u www-data`. O worker já é um serviço separado no `docker-compose.yml`. **[confirmado]**
+> **Regra de ouro:** o worker é um serviço separado e o entrypoint usa `CONTAINER_ROLE=worker`; ele não roda migrations nem seeders. Não execute `queue:work` manualmente como root. **[confirmado]**
 
 ---
 

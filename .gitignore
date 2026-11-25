@@ -6,7 +6,9 @@ public/vendor
 /storage/*.key
 /vendor
 .env
-.env.backup
+.env.*
+!.env.example
+!.env.testing
 .phpunit.result.cache
 docker-compose.override.yml
 Homestead.json
@@ -17,3 +19,5 @@ yarn-error.log
 /.vscode
 GEMINI.md
 /tmp
+/backups
+/.deploy-backup

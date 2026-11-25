@@ -18,61 +18,35 @@ Sistema para distribuição das disciplinas nas salas do IME.
 
 ## Implementação
 
-### Docker (recomendado)
+### Docker / Portainer (recomendado)
 
-Clone o repositório
+O deploy padronizado usa **uma única stack** (`docker-compose.yml`) para dev,
+homologação e produção. O banco é **externo**, acessado por domínio, e as
+diferenças entre ambientes ficam somente nas variáveis do Portainer.
+
+O contrato completo, incluindo checklist do Portainer, NPM, banco externo,
+backup/restore e troubleshooting, está em
+[`docs/deploy/README.md`](docs/deploy/README.md).
+
+Para desenvolvimento local:
 
     git clone https://github.com/ime-usp-br/alocacao.git
     cd alocacao
-
-Copie o arquivo de configuração
-
     cp .env.example .env
 
-Edite o `.env` e ajuste ao menos as seguintes variáveis:
+Ajuste o `.env` local com as variáveis do ambiente (principalmente `APP_KEY`,
+`APP_URL`, `DB_HOST` com o domínio do banco externo, `DB_DATABASE`,
+`DB_USERNAME`, `DB_PASSWORD`, SenhaUnica e Replicado). **Não** existe banco
+MySQL/Redis dentro da stack; o banco é externo.
 
-- `APP_URL` — URL da aplicação, **incluindo a porta obrigatoriamente** (ex: `http://localhost:8000` se `DOCKER_APP_PORT=8000`)
-- `DOCKER_APP_PORT` — porta exposta no host (default: `8080`)
-- `DOCKER_DB_PORT` — porta do MySQL no host (default: `3307`)
-- Variáveis do banco de dados (`DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`)
-- Variáveis do <a href="https://github.com/uspdev/senhaunica-socialite">senhaunica-socialite</a>
-- Variáveis do <a href="https://github.com/uspdev/replicado">replicado</a>
+    make up        # sobe app + worker
+    make logs      # acompanha logs
+    make health    # valida /health
+    make migrate   # roda migrations
+    make down      # derruba a stack
 
-Suba os containers
-
-    docker compose up -d --build
-
-O comando acima sobe automaticamente:
-- **app** — PHP 7.4-FPM + Composer + Node
-- **nginx** — servidor web
-- **mysql:5.7** — banco de dados
-- **redis** — cache e filas
-- **worker** — queue worker (`php artisan queue:work`)
-
-A aplicação estará disponível em `http://localhost:${DOCKER_APP_PORT}`.
-
-Comandos úteis
-
-    # Ver logs
-    docker compose logs -f app
-
-    # Acessar o container da aplicação
-    docker compose exec app bash
-
-    # Rodar comandos artisan (sempre como www-data para evitar Permission denied)
-    docker compose exec -u www-data app php artisan migrate
-    # NUNCA rode queue:work sem -u www-data — isso cria arquivos de cache como root
-    # O worker agora é um serviço separado no docker-compose.yml
-
-    # Ou use o script utilitário incluído no projeto:
-    ./docker/exec-as-www-data.sh php artisan cache:clear
-    ./docker/exec-as-www-data.sh php artisan migrate
-
-    # Parar tudo
-    docker compose down
-
-    # Reconstruir imagem (após alterar o Dockerfile)
-    docker compose up -d --build
+O NPM encaminha `http://alocacao-<env>-web:8080` para a aplicação. A aplicação
+não publica portas.
 
 ### Instalação manual (sem Docker)
 
@@ -154,75 +128,24 @@ Instale os pacotes LaTeX para gerar os relatórios
 
 ## Troubleshooting Docker
 
-### Worker reiniciando em loop na primeira subida
+Consulte a seção de troubleshooting em
+[`docs/deploy/README.md`](docs/deploy/README.md). Os sintomas mais comuns são:
 
-Na primeira subida (`docker compose up -d --build`), o container `worker` pode demorar alguns segundos para iniciar porque o `app` ainda está instalando dependências (`composer install`). O entrypoint do worker aguarda automaticamente até que `vendor/autoload.php` e o MySQL estejam prontos.
+- `APP_ENV obrigatorio`: configure `APP_ENV` no Portainer (`dev`, `homolog` ou `prod`).
+  Em `.env` local antigo, troque `APP_ENV=local` por `APP_ENV=dev`.
+- `DB_HOST ... nao permitido`: use o domínio do banco externo, não `db`/`mysql`.
+- container `unhealthy`: veja `docker compose logs -f app worker` e valide
+  `make db-check`.
+- 502 no NPM: confirme o alias `alocacao-<env>-web` e a porta `8080`.
 
-**Se o worker não iniciar sozinho após 1 minuto, reinicie manualmente:**
-
-```bash
-docker compose restart worker
-```
-
-Ou use o script utilitário para reiniciar as filas:
-```bash
-./docker/exec-as-www-data.sh php artisan queue:restart
-```
-
----
-
-### Erro no `npm run dev`: Invalid options object. Progress Plugin
-
-Se o build de assets falhar com erro do `ProgressPlugin`, isso é causado por incompatibilidade entre o `webpack` instalado e o `laravel-mix@6.0.49`.
-
-**Solução rápida dentro do container:**
-```bash
-docker compose exec app npm install webpack@5.76.0 --save-dev
-docker compose exec app npm run dev
-```
-
-O `package.json` já inclui `webpack@^5.76.0` como dependência fixa para evitar esse problema em novas instalações.
-
----
-
-### Permission denied em `storage/framework/cache`
-
-Se o Laravel retornar erros como:
-
-```
-file_put_contents(/var/www/storage/framework/cache/data/...): failed to open stream: Permission denied
-```
-
-**Causa mais comum:** o **queue worker** (`php artisan queue:work`) foi iniciado como `root` (via `docker exec` sem `-u www-data` ou via `docker compose exec` sem `-u`). Quando o worker processa jobs que escrevem no cache, cria arquivos como `root`. Depois, o php-fpm (que roda como `www-data`) não consegue sobrescrever esses arquivos quando os webhooks do solver chegam.
-
-Outra causa: qualquer comando `docker exec` ou `docker compose exec` rodado sem `-u www-data` que toque no cache/storage.
-
-**Solução definitiva já aplicada:**
-1. O `entrypoint.sh` agora cria diretórios, ajusta permissões **antes** de rodar qualquer comando e executa todos os comandos `artisan` como `www-data` (via `gosu`).
-2. O Dockerfile inclui `gosu` para garantir que comandos internos rodem com o usuário correto.
-3. Novos arquivos de cache são criados como `www-data`, evitando conflitos com o php-fpm.
-
-> **Nota:** se quiser usar Redis para cache no ambiente local, basta alterar `CACHE_DRIVER=file` para `CACHE_DRIVER=redis` no `.env`. O `docker-compose.yml` já sobe um container Redis pronto para uso, mas isso é opcional.
-
-**Se o problema persistir** (por exemplo, após rodar comandos manualmente como root):
+Comandos utilitários:
 
 ```bash
-# 1. Identifique e mate qualquer queue worker rodando como root
-docker exec alocacao-app sh -c "for pid in /proc/[0-9]*/cmdline; do if grep -q 'queue:work' \$pid 2>/dev/null; then kill \$(echo \$pid | cut -d/ -f3); fi; done"
-
-# 2. Limpe o cache e corrija permissões (como root, pois os arquivos são root)
-docker exec alocacao-app sh -c "rm -rf /var/www/storage/framework/cache/data/*"
-docker exec alocacao-app chown -R www-data:www-data /var/www/storage /var/www/bootstrap/cache
-
-# 3. Reinicie o worker como www-data (agora o docker-compose.yml já tem o serviço worker)
-docker compose up -d worker
-```
-
-**Regra de ouro:** sempre execute comandos artisan dentro do container como `www-data`:
-
-```bash
-docker compose exec -u www-data app php artisan <comando>
-# ou
+make logs
+make ps
+make health
+make db-check
+make shell
 ./docker/exec-as-www-data.sh php artisan <comando>
 ```
 
@@ -328,13 +251,20 @@ Consulte a documentação do repositório `alocacao-solver` para instruções de
 
 ---
 
-### Ajuste obrigatório do `APP_URL`
+### `APP_URL` no deploy
 
-O `.env.example` define `APP_URL=http://localhost`, mas no ambiente Docker a porta exposta deve ser incluída:
+Cada ambiente deve usar a URL pública do seu Proxy Host no NPM:
 
 ```bash
-# Se DOCKER_APP_PORT=8000
-APP_URL=http://localhost:8000
+# dev
+APP_URL=https://dev.<dominio>
+
+# homologacao
+APP_URL=https://homolog.<dominio>
+
+# producao
+APP_URL=https://<dominio>
 ```
 
-Sem a porta correta, redirecionamentos do Laravel (ex: após login) e geração de URLs absolutas falharão.
+Sem a URL correta, redirecionamentos do Laravel (ex.: após login) e geração de
+URLs absolutas falharão. A aplicação não publica portas no host.

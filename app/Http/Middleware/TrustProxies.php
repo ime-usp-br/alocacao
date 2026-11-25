@@ -10,9 +10,12 @@ class TrustProxies extends Middleware
     /**
      * The trusted proxies for this application.
      *
+     * A aplicacao nao e exposta diretamente: o unico caminho HTTP e o NPM.
+     * Por isso confiamos nos cabecalhos X-Forwarded-* encaminhados por ele.
+     *
      * @var array<int, string>|string|null
      */
-    protected $proxies;
+    protected $proxies = '*';
 
     /**
      * The headers that should be used to detect proxies.

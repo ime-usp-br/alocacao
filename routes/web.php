@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\SchoolTermController;
@@ -27,6 +28,16 @@ use App\Http\Controllers\ComparisonReportController;
 | contains the "web" middleware group. Now create something great!
 |
 */
+
+Route::get('/health', function () {
+    try {
+        DB::connection()->select('SELECT 1');
+    } catch (\Throwable $e) {
+        return response()->json(['status' => 'error', 'database' => 'unavailable'], 503);
+    }
+
+    return response()->json(['status' => 'ok', 'database' => 'ok']);
+})->name('health');
 
 Route::get('/', function () {
     if(Auth::check()){

@@ -1,89 +1,218 @@
+# Stack unica da aplicacao para dev, homologacao e producao.
+# Diferencas entre ambientes ficam somente nas variaveis configuradas no Portainer.
+# O banco e externo, acessado por dominio; nao ha servico de banco nesta stack.
+
+x-app-environment: &app-environment
+  APP_NAME: ${APP_NAME:-Sistema de Alocacao}
+  APP_ENV: ${APP_ENV:?defina APP_ENV (dev|homolog|prod)}
+  APP_DEBUG: ${APP_DEBUG:?defina APP_DEBUG (true apenas em dev)}
+  APP_KEY: ${APP_KEY:?defina APP_KEY}
+  APP_URL: ${APP_URL:?defina APP_URL}
+  FORCE_HTTPS: ${FORCE_HTTPS:-false}
+  ASSET_URL: ${ASSET_URL:-}
+  TZ: ${TZ:-America/Sao_Paulo}
+
+  LOG_CHANNEL: ${LOG_CHANNEL:-stderr}
+  LOG_DEPRECATIONS_CHANNEL: ${LOG_DEPRECATIONS_CHANNEL:-null}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+  DB_CONNECTION: ${DB_CONNECTION:-mysql}
+  DB_HOST: ${DB_HOST:?defina DB_HOST com o dominio do banco externo}
+  DB_PORT: ${DB_PORT:-3306}
+  DB_DATABASE: ${DB_DATABASE:?defina DB_DATABASE}
+  DB_USERNAME: ${DB_USERNAME:?defina DB_USERNAME}
+  DB_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no Portainer}
+  DATABASE_URL: ${DATABASE_URL:-}
+  MYSQL_ATTR_SSL_CA: ${MYSQL_ATTR_SSL_CA:-}
+
+  BROADCAST_DRIVER: ${BROADCAST_DRIVER:-log}
+  CACHE_DRIVER: ${CACHE_DRIVER:-file}
+  FILESYSTEM_DRIVER: ${FILESYSTEM_DRIVER:-local}
+  QUEUE_CONNECTION: ${QUEUE_CONNECTION:-database}
+  SESSION_DRIVER: ${SESSION_DRIVER:-file}
+  SESSION_LIFETIME: ${SESSION_LIFETIME:-120}
+  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-false}
+  SESSION_DOMAIN: ${SESSION_DOMAIN:-}
+  SESSION_CONNECTION: ${SESSION_CONNECTION:-}
+  SESSION_STORE: ${SESSION_STORE:-}
+
+  MEMCACHED_HOST: ${MEMCACHED_HOST:-}
+  REDIS_CLIENT: ${REDIS_CLIENT:-phpredis}
+  REDIS_URL: ${REDIS_URL:-}
+  REDIS_HOST: ${REDIS_HOST:-}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  REDIS_DB: ${REDIS_DB:-0}
+  REDIS_CACHE_DB: ${REDIS_CACHE_DB:-1}
+
+  MAIL_MAILER: ${MAIL_MAILER:-smtp}
+  MAIL_HOST: ${MAIL_HOST:-}
+  MAIL_PORT: ${MAIL_PORT:-587}
+  MAIL_USERNAME: ${MAIL_USERNAME:-}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+  MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
+  MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
+
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+  AWS_BUCKET: ${AWS_BUCKET:-}
+  AWS_ENDPOINT: ${AWS_ENDPOINT:-}
+  AWS_URL: ${AWS_URL:-}
+  AWS_USE_PATH_STYLE_ENDPOINT: ${AWS_USE_PATH_STYLE_ENDPOINT:-false}
+
+  PUSHER_APP_ID: ${PUSHER_APP_ID:-}
+  PUSHER_APP_KEY: ${PUSHER_APP_KEY:-}
+  PUSHER_APP_SECRET: ${PUSHER_APP_SECRET:-}
+  PUSHER_APP_CLUSTER: ${PUSHER_APP_CLUSTER:-mt1}
+  SANCTUM_STATEFUL_DOMAINS: ${SANCTUM_STATEFUL_DOMAINS:-}
+
+  USP_THEME_SKIN: ${USP_THEME_SKIN:-ime}
+  USP_THEME_SISTEMAS_1: ${USP_THEME_SISTEMAS_1:-}
+  USP_THEME_SISTEMAS_2: ${USP_THEME_SISTEMAS_2:-}
+
+  REPLICADO_HOST: ${REPLICADO_HOST:-}
+  REPLICADO_PORT: ${REPLICADO_PORT:-}
+  REPLICADO_DATABASE: ${REPLICADO_DATABASE:-}
+  REPLICADO_USERNAME: ${REPLICADO_USERNAME:-}
+  REPLICADO_PASSWORD: ${REPLICADO_PASSWORD:-}
+  REPLICADO_SYBASE: ${REPLICADO_SYBASE:-}
+  UNIDADE: ${UNIDADE:-IME}
+
+  SENHAUNICA_KEY: ${SENHAUNICA_KEY:-}
+  SENHAUNICA_SECRET: ${SENHAUNICA_SECRET:-}
+  SENHAUNICA_CALLBACK_ID: ${SENHAUNICA_CALLBACK_ID:-}
+  SENHAUNICA_DEV: ${SENHAUNICA_DEV:-}
+  SENHAUNICA_ADMINS: ${SENHAUNICA_ADMINS:-}
+  SENHAUNICA_GERENTES: ${SENHAUNICA_GERENTES:-}
+  SENHAUNICA_USERS: ${SENHAUNICA_USERS:-}
+  SENHAUNICA_DROP_PERMISSIONS: ${SENHAUNICA_DROP_PERMISSIONS:-}
+  SENHAUNICA_DEBUG: ${SENHAUNICA_DEBUG:-}
+
+  SALAS_API_URL: ${SALAS_API_URL:?defina SALAS_API_URL}
+  SALAS_API_EMAIL: ${SALAS_API_EMAIL:-}
+  SALAS_API_PASSWORD: ${SALAS_API_PASSWORD:-}
+  SALAS_USE_API: ${SALAS_USE_API:-false}
+  SALAS_FALLBACK_TO_URANO: ${SALAS_FALLBACK_TO_URANO:-false}
+  SALAS_ENABLE_LOGGING: ${SALAS_ENABLE_LOGGING:-true}
+  SALAS_LOG_REQUESTS: ${SALAS_LOG_REQUESTS:-false}
+  SALAS_LOG_RESPONSES: ${SALAS_LOG_RESPONSES:-false}
+  SALAS_ENHANCED_CONTEXT_LOGGING: ${SALAS_ENHANCED_CONTEXT_LOGGING:-false}
+  SALAS_IGNORE_CLIENT_ERRORS: ${SALAS_IGNORE_CLIENT_ERRORS:-false}
+  SALAS_API_CONNECTION_TIMEOUT: ${SALAS_API_CONNECTION_TIMEOUT:-10}
+  SALAS_API_REQUEST_TIMEOUT: ${SALAS_API_REQUEST_TIMEOUT:-30}
+  SALAS_API_MAX_RETRIES: ${SALAS_API_MAX_RETRIES:-3}
+  SALAS_API_RETRY_DELAY: ${SALAS_API_RETRY_DELAY:-1}
+  SALAS_API_MAX_RETRY_DELAY: ${SALAS_API_MAX_RETRY_DELAY:-8}
+  SALAS_API_RATE_LIMIT: ${SALAS_API_RATE_LIMIT:-30}
+  SALAS_API_BURST_LIMIT: ${SALAS_API_BURST_LIMIT:-5}
+  SALAS_CACHE_ENABLED: ${SALAS_CACHE_ENABLED:-true}
+  SALAS_CACHE_ROOMS_TTL: ${SALAS_CACHE_ROOMS_TTL:-3600}
+  SALAS_CACHE_FINALIDADES_TTL: ${SALAS_CACHE_FINALIDADES_TTL:-86400}
+  SALAS_CACHE_TOKEN_TTL: ${SALAS_CACHE_TOKEN_TTL:-3600}
+  SALAS_CIRCUIT_BREAKER_ENABLED: ${SALAS_CIRCUIT_BREAKER_ENABLED:-true}
+  SALAS_CIRCUIT_BREAKER_FAILURES: ${SALAS_CIRCUIT_BREAKER_FAILURES:-5}
+  SALAS_CIRCUIT_BREAKER_TIMEOUT: ${SALAS_CIRCUIT_BREAKER_TIMEOUT:-300}
+  SALAS_CIRCUIT_BREAKER_RECOVERY: ${SALAS_CIRCUIT_BREAKER_RECOVERY:-30}
+  SALAS_LOG_ERRORS: ${SALAS_LOG_ERRORS:-true}
+  SALAS_NOTIFY_FAILURES: ${SALAS_NOTIFY_FAILURES:-false}
+  SALAS_NOTIFICATION_CHANNELS: ${SALAS_NOTIFICATION_CHANNELS:-log}
+  SALAS_MAX_FAILURES: ${SALAS_MAX_FAILURES:-10}
+
+  ALOCACAO_SOLVER_URL: ${ALOCACAO_SOLVER_URL:-}
+  ALOCACAO_SOLVER_API_TOKEN: ${ALOCACAO_SOLVER_API_TOKEN:-}
+  ALOCACAO_SOLVER_TIMEOUT: ${ALOCACAO_SOLVER_TIMEOUT:-60}
+  ALOCACAO_SOLVER_VERIFY_SSL: ${ALOCACAO_SOLVER_VERIFY_SSL:-true}
+
+  SKULD_URL: ${SKULD_URL:-https://skuld.dos.ime.usp.br}
+  SKULD_API_VERSION: ${SKULD_API_VERSION:-v1}
+  SKULD_TIMEOUT: ${SKULD_TIMEOUT:-120}
+  SKULD_VERIFY_SSL: ${SKULD_VERIFY_SSL:-true}
+
+  HISTORICAL_THRESHOLD_PERCENT: ${HISTORICAL_THRESHOLD_PERCENT:-7.0}
+  HISTORICAL_LOOKBACK_YEARS: ${HISTORICAL_LOOKBACK_YEARS:-5}
+  HISTORICAL_MIN_YEARS: ${HISTORICAL_MIN_YEARS:-2}
+  HISTORICAL_ESTIMATION_METHOD: ${HISTORICAL_ESTIMATION_METHOD:-average_plus_stddev}
+  HISTORICAL_STDDEV_MULTIPLIER: ${HISTORICAL_STDDEV_MULTIPLIER:-3.0}
+  HISTORICAL_CAP: ${HISTORICAL_CAP:-100}
+
+  ROOM_ALLOCATION_STRICT_CAPACITY: ${ROOM_ALLOCATION_STRICT_CAPACITY:-true}
+  ROOM_ALLOCATION_BLOCK_A_FRESHMEN: ${ROOM_ALLOCATION_BLOCK_A_FRESHMEN:-true}
+  ROOM_ALLOCATION_BLOCK_B_POS: ${ROOM_ALLOCATION_BLOCK_B_POS:-false}
+  ROOM_ALLOCATION_UNDERGRAD_BLOCK_A_PENALTY: ${ROOM_ALLOCATION_UNDERGRAD_BLOCK_A_PENALTY:-500.0}
+  ROOM_ALLOCATION_POS_BLOCK_B_PENALTY: ${ROOM_ALLOCATION_POS_BLOCK_B_PENALTY:-500.0}
+  ROOM_ALLOCATION_WASTE_PENALTY: ${ROOM_ALLOCATION_WASTE_PENALTY:-1.0}
+  ROOM_ALLOCATION_CLAUSTROPHOBIA_PENALTY: ${ROOM_ALLOCATION_CLAUSTROPHOBIA_PENALTY:-7.0}
+  ROOM_ALLOCATION_COMFORT_ZONE_MIN_PERCENT: ${ROOM_ALLOCATION_COMFORT_ZONE_MIN_PERCENT:-10.0}
+  ROOM_ALLOCATION_COMFORT_ZONE_MAX_PERCENT: ${ROOM_ALLOCATION_COMFORT_ZONE_MAX_PERCENT:-25.0}
+  ROOM_ALLOCATION_SPLIT_CLASS_PENALTY: ${ROOM_ALLOCATION_SPLIT_CLASS_PENALTY:-97780.0}
+  ROOM_ALLOCATION_SPLIT_COHORT_PENALTY: ${ROOM_ALLOCATION_SPLIT_COHORT_PENALTY:-9635.0}
+  ROOM_ALLOCATION_UNASSIGNED_PENALTY: ${ROOM_ALLOCATION_UNASSIGNED_PENALTY:-1745715.0}
+  ROOM_ALLOCATION_PRIORITY_WEIGHT: ${ROOM_ALLOCATION_PRIORITY_WEIGHT:-0.0}
+  ROOM_ALLOCATION_TIME_LIMIT: ${ROOM_ALLOCATION_TIME_LIMIT:-300}
+
+  PROJECT_NAME: ${PROJECT_NAME:-alocacao}
+  RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
+  RUN_SEEDERS: ${RUN_SEEDERS:-false}
+  WARM_CACHE: ${WARM_CACHE:-true}
+  WEB_PORT: ${WEB_PORT:-8080}
+  HEALTHCHECK_PATH: ${HEALTHCHECK_PATH:-/health}
+  DB_WAIT_TIMEOUT: ${DB_WAIT_TIMEOUT:-60}
+  DB_WAIT_INTERVAL: ${DB_WAIT_INTERVAL:-2}
+  BACKUP_DIR: ${BACKUP_DIR:-/var/www/storage/backups}
+  BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+
 services:
   app:
     build:
       context: .
-      dockerfile: Dockerfile
-      args:
-        user: alocacao
-        uid: 1000
-    container_name: alocacao-app
+      dockerfile: docker/Dockerfile
+    image: ${APP_IMAGE:-alocacao-app:latest}
     restart: unless-stopped
+    init: true
     working_dir: /var/www
-    volumes:
-      - .:/var/www
-      - ./docker/php/local.ini:/usr/local/etc/php/conf.d/local.ini
-    entrypoint: ["sh", "./docker/entrypoint.sh"]
-    networks:
-      - alocacao
-    depends_on:
-      - mysql
-      - redis
-
-  nginx:
-    image: nginx:alpine
-    container_name: alocacao-nginx
-    restart: unless-stopped
-    ports:
-      - "${DOCKER_APP_PORT:-8080}:80"
-    volumes:
-      - .:/var/www
-      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
-    networks:
-      - alocacao
-    depends_on:
-      - app
-
-  mysql:
-    image: mysql:5.7
-    container_name: alocacao-mysql
-    restart: unless-stopped
-    ports:
-      - "${DOCKER_DB_PORT:-3307}:3306"
+    stop_grace_period: 30s
     environment:
-      MYSQL_DATABASE: ${DB_DATABASE:-laravel}
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
-      MYSQL_PASSWORD: ${DB_PASSWORD:-root}
-      MYSQL_USER: ${DB_USERNAME:-laravel}
-      SERVICE_TAGS: dev
-      SERVICE_NAME: mysql
+      <<: *app-environment
+      CONTAINER_ROLE: web
+    expose:
+      - "${WEB_PORT:-8080}"
     volumes:
-      - mysql-data:/var/lib/mysql
+      - storage:/var/www/storage
     networks:
-      - alocacao
+      web:
+        aliases:
+          - "alocacao-${APP_ENV}-web"
+    healthcheck:
+      test: ["CMD", "/var/www/scripts/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
 
-  redis:
-    image: redis:alpine
-    container_name: alocacao-redis
-    restart: unless-stopped
-    ports:
-      - "6379:6379"
-    networks:
-      - alocacao
-
-  # Queue worker — runs as www-data to avoid permission conflicts with Laravel storage/cache
   worker:
     build:
       context: .
-      dockerfile: Dockerfile
-      args:
-        user: alocacao
-        uid: 1000
-    container_name: alocacao-worker
+      dockerfile: docker/Dockerfile
+    image: ${APP_IMAGE:-alocacao-app:latest}
     restart: unless-stopped
+    init: true
     working_dir: /var/www
+    stop_grace_period: 120s
+    environment:
+      <<: *app-environment
+      CONTAINER_ROLE: worker
     volumes:
-      - .:/var/www
-      - ./docker/php/local.ini:/usr/local/etc/php/conf.d/local.ini
-    entrypoint: ["sh", "./docker/worker-entrypoint.sh"]
-    networks:
-      - alocacao
+      - storage:/var/www/storage
     depends_on:
-      - mysql
-      - redis
+      app:
+        condition: service_healthy
 
 networks:
-  alocacao:
-    driver: bridge
+  web:
+    external: true
+    name: ${WEB_NETWORK:-web}
 
 volumes:
-  mysql-data:
+  storage:

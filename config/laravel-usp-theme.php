@@ -10,10 +10,17 @@ $menu = [
     ],
 ];
 
-$right_menu = [
-    [
-    ],
-];
+$right_menu = [];
+
+$sistemas = array_values(array_filter(array_map(function ($value) {
+    if (empty($value)) {
+        return null;
+    }
+
+    $decoded = json_decode($value, true);
+
+    return is_array($decoded) && isset($decoded['text'], $decoded['url']) ? $decoded : null;
+}, [env('USP_THEME_SISTEMAS_1'), env('USP_THEME_SISTEMAS_2')])));
 
 
 return [
@@ -23,6 +30,9 @@ return [
 
     # USP_THEME_SKIN deve ser colocado no .env da aplicação 
     'skin' => env('USP_THEME_SKIN', 'uspdev'),
+
+    # Lista de sistemas do menu; ignora variaveis vazias
+    'sistemas' => $sistemas,
 
     # chave da sessão. Troque em caso de colisão com outra variável de sessão.
     'session_key' => 'laravel-usp-theme',
