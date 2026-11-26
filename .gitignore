@@ -21,3 +21,5 @@ GEMINI.md
 /tmp
 /backups
 /.deploy-backup
+# Relatórios de auditoria (não versionar)
+docs/auditoria/
