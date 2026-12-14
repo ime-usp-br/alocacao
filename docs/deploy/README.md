@@ -4,6 +4,10 @@ Este documento descreve o contrato unico de deploy para **dev**, **homologacao**
 **producao**. A aplicacao e a mesma nos tres ambientes; mudam apenas os valores das
 variaveis configuradas no Portainer.
 
+O comportamento atual consolidado do sistema, com evidencias `arquivo:linha` e a
+secao apartada de divergencias conhecidas, esta em
+[`docs/visao-do-sistema.md`](../visao-do-sistema.md).
+
 ## 1. Arquitetura
 
 ```
@@ -41,7 +45,7 @@ Nginx Proxy Manager (NPM)  --HTTP-->  http://alocacao-<env>-web:8080
 | `scripts/wait-for-db.sh` | Espera o banco externo por dominio. |
 | `scripts/healthcheck.sh` | Valida o endpoint `/health`. |
 | `scripts/db-check.sh` | Valida a conexao com o banco externo. |
-| `scripts/backup-db.sh` | Backup padronizado. |
+| `scripts/backup-db.sh` | Backup local padronizado do projeto (complementar ao backup central da infraestrutura). |
 | `scripts/restore-db.sh` | Restore padronizado e destrutivo. |
 | `scripts/prod-check.sh` | Verifica o contrato da stack. |
 
@@ -105,7 +109,7 @@ O arquivo `.env.example` e o contrato completo. As variaveis obrigatorias usam
 | `SESSION_DRIVER` | sim | `file` | `file` ou `redis` | `file` ou `redis` | nao | Redis externo, se usado. |
 | `SESSION_SECURE_COOKIE` | sim | `false` | `true` | `true` | nao | HTTPS no NPM. |
 | `LOG_CHANNEL` | sim | `stderr` | `stderr` | `stderr` | nao | Logs em stdout/stderr. |
-| `SALAS_API_URL` | sim | `https://salas.ime.usp.br` | idem | idem | nao | Validada no boot do Laravel; sem ela o artisan nao inicia. |
+| `SALAS_API_URL` | sim | `https://salas.ime.usp.br` | idem | idem | nao | Validada por `SalasApiClient::validateConfiguration()`, chamada no construtor (`app/Services/SalasApiClient.php:21-27,443-449`); o compose a exige (`docker-compose.yml:93`). Nao ha validacao no boot global do framework. |
 | `RUN_MIGRATIONS` | sim | `true` | `true` | `true` | nao | Apenas no papel `web`. |
 | `RUN_SEEDERS` | sim | `true` | `false` | `false` | nao | O entrypoint recusa seeders fora de dev. |
 | `WARM_CACHE` | sim | `false` | `true` | `true` | nao | `config:cache` + `view:cache`. |
@@ -242,9 +246,8 @@ curl -fsSI "https://dev.<dominio>/"
 
 ### 9.1 Politica
 
-- O backup do projeto e operado pelos scripts deste repositorio.
-- Ele **complementa** e **nao substitui** o backup central da infraestrutura.
-- `BACKUP_RETENTION_DAYS` define a retencao local (padrao `7` dias).
+- Os scripts deste repositorio (`scripts/backup-db.sh` e `scripts/restore-db.sh`) operam backups **locais** do projeto (no volume de storage, com retencao local configurada por `BACKUP_RETENTION_DAYS`, padrao `7` dias).
+- Eles **complementam** e **nao substituem** o backup central da infraestrutura, cuja existencia, frequencia e retencao nao sao verificaveis no repositorio **[a confirmar]** (condicao faltante: confirmar a politica e os testes de restore da infraestrutura).
 - Formato: `<projeto>-<env>-<db>-YYYYmmdd-HHMMSS.sql.gz` + `.sha256`.
 - RPO esperado: ate 24h para o backup central; o backup manual do projeto pode
   reduzir isso quando executado antes de mudancas criticas.

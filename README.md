@@ -14,6 +14,8 @@
 
 Sistema para distribuição das disciplinas nas salas do IME. 
 
+A descrição consolidada do comportamento atual do sistema, com evidências de arquivo e linha e as divergências conhecidas, está em [`docs/visao-do-sistema.md`](docs/visao-do-sistema.md).
+
 <br />
 
 ## Implementação
@@ -161,26 +163,28 @@ SALAS_API_URL=https://salas.ime.usp.br
 
 # Credenciais de acesso (usuário dedicado recomendado)
 SALAS_API_EMAIL=seu-email@ime.usp.br
-SALAS_API_PASSWORD=sua-senha-segura
+SALAS_API_PASSWORD=
 
-# Ativação da integração
-SALAS_USE_API=true
+# Ativação da integração (padrão false em config/salas.php:47; .env.example:160 traz false)
+SALAS_USE_API=false
 ```
 
 ### Estratégia de Tratamento de Erros
 
-**⚠️ Importante**: O sistema implementa **erro explícito** quando a API Salas está indisponível:
+**⚠️ Importante**: com a integração ativa (`SALAS_USE_API=true`), o sistema implementa **erro explícito** quando a API Salas está indisponível:
 
 ```bash
-# Estratégia recomendada (AC5)
+# Chave configurável em config/salas.php:48 (padrão true; .env.example:161 traz false)
+# ProcessReservation::shouldFallbackOnError() retorna false fixo
+# (app/Jobs/ProcessReservation.php:345-349) e não lê esta chave.
 SALAS_FALLBACK_TO_URANO=false
 ```
 
 **Comportamento:**
-- ✅ **API Disponível**: Reservas processadas normalmente via API Salas
-- ❌ **API Indisponível**: Sistema informa erro explícito ao usuário e falha a operação
-- 📝 **Logs**: Todos os erros são registrados para monitoramento
-- 🔔 **Alertas**: Administradores são notificados via logs (configurar email em produção)
+- ✅ **API Disponível**: Reservas processadas normalmente via API Salas (quando `SALAS_USE_API=true`)
+- ❌ **API Indisponível**: Sistema informa erro explícito ao usuário e falha a operação; não há fallback automático para o Urano, pois `ProcessReservation::shouldFallbackOnError()` retorna `false` (`app/Jobs/ProcessReservation.php:345-349`), independentemente da chave `fallback_to_urano` (`config/salas.php:48`)
+- 📝 **Logs**: Todos os erros são registrados para monitoramento (`log_errors` padrão `true` em `config/salas.php:160`)
+- 🔔 **Notificações**: `notify_on_failure` tem padrão `false` (`config/salas.php:162`); administradores não são notificados por padrão, e o canal configurado é `log` (`config/salas.php:163`)
 
 ### Configurações Avançadas
 
@@ -215,12 +219,15 @@ A funcionalidade **"Distribuir Turmas"** depende de um microserviço Python sepa
 # URL do microserviço Python
 ALOCACAO_SOLVER_URL=http://localhost:5000
 
-# Token compartilhado para autenticação dos webhooks (Laravel ↔ Python)
-ALOCACAO_SOLVER_API_TOKEN=seu-token-seguro
+# Token compartilhado enviado no cabeçalho X-Webhook-Token pelo dispatch
+# (ex.: app/Jobs/ProcessRoomDistribution.php:94); padrão vazio em .env.example:195
+ALOCACAO_SOLVER_API_TOKEN=
 
 # Timeout para requisições de dispatch ao solver (segundos)
 ALOCACAO_SOLVER_TIMEOUT=60
 ```
+
+> **Autenticação dos webhooks:** o token é enviado no cabeçalho `X-Webhook-Token`, mas a checagem correspondente está comentada nos três controladores (`app/Http/Controllers/AllocationProgressWebhookController.php:16-18`, `app/Http/Controllers/AllocationResultWebhookController.php:23-25`, `app/Http/Controllers/ComparisonResultWebhookController.php:37-39`) e as rotas `POST /api/webhooks/*` não exigem autenticação (`routes/api.php:24-31`).
 
 > **Atenção:** sem o solver configurado e em execução, o botão "Distribuir Turmas" falhará com erro de conexão.
 

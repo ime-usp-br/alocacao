@@ -2,6 +2,8 @@
 
 Documentação operacional, do início ao fim, do processo de distribuição de salas do IME. Baseada no código-fonte (`app/`, `config/`, `database/migrations/`, `resources/views/`) e em inspeção do banco local. Ao longo do texto, itens marcados como **[confirmado]** foram verificados no código/banco; itens **[a confirmar]** dependem de validação no ambiente real de produção e não devem ser tratados como certos.
 
+A descrição consolidada do estado atual, com referências `arquivo:linha` e a seção apartada de divergências conhecidas, está em [`docs/visao-do-sistema.md`](visao-do-sistema.md).
+
 Valores entre `<chaves>` são placeholders que dependem do ambiente e precisam ser adaptados.
 
 ---
@@ -12,7 +14,7 @@ Valores entre `<chaves>` são placeholders que dependem do ambiente e precisam s
 2. **Arquivo `.env`** configurado a partir de `.env.example` para uso local. Variáveis mínimas: **[confirmado]**
    - `APP_ENV=dev`, `APP_DEBUG=true`, `APP_KEY`, `APP_URL` (URL pública do ambiente).
    - Banco externo: `DB_CONNECTION`, `DB_HOST` (domínio DNS, nunca `mysql`/`db`), `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`.
-   - `SALAS_API_URL` — validada no boot do Laravel (obrigatória mesmo com `SALAS_USE_API=false`).
+   - `SALAS_API_URL` — validada em `SalasApiClient::validateConfiguration()`, chamada no construtor (`app/Services/SalasApiClient.php:21-27,443-449`), e obrigatória no compose (`docker-compose.yml:93`); não há validação no boot global do framework.
    - `senhaunica-socialite` (`SENHAUNICA_KEY`, `SENHAUNICA_SECRET`, `SENHAUNICA_CALLBACK_ID`).
    - `replicado` (`REPLICADO_HOST`, `REPLICADO_PORT`, `REPLICADO_DATABASE`, `REPLICADO_USERNAME`, `REPLICADO_PASSWORD`, `REPLICADO_SYBASE`).
    - `UNIDADE` — sigla da unidade usada nas consultas ao Replicado (referenciada como `env("UNIDADE")`). **[a confirmar]** (não encontrei o valor no `.env` local).
@@ -20,7 +22,7 @@ Valores entre `<chaves>` são placeholders que dependem do ambiente e precisam s
 O contrato completo de deploy (Portainer, NPM, banco externo, backup/restore) está em [`docs/deploy/README.md`](deploy/README.md).
 3. **Microserviço `alocacao-solver`** (Python/OR-Tools) em execução e alcançável pela URL de `ALOCACAO_SOLVER_URL`. **[confirmado]** — sem ele, o botão "Distribuir Turmas" falha no *health check* e não dispara o solver (existe fallback para a distribuição legada).
 4. **Acesso ao banco do Replicado** com usuário de leitura, para importação de turmas e atualização de inscritos (`estmtr`). **[confirmado]**
-5. **Usuário com papel `Administrador` ou `Operador`** — necessário para criar/editar semestres, importar, distribuir e reservar. Perfil `Observador` é somente leitura. **[confirmado]**
+5. **Usuário com papel `Administrador` ou `Operador`** — necessário para criar/editar semestres, importar e distribuir; o perfil `Observador` é somente leitura. A reserva de salas (`rooms/reservation`) exige exclusivamente o papel `Administrador` em `RoomController::reservation()` (`app/Http/Controllers/RoomController.php:654-657`); a permissão textual `reservar salas no urano` concedida ao `Operador` (`database/seeders/RolesAndPermissionsSeeder.php:46`) não é consultada nesse caminho. **[confirmado]**
 6. **API Salas** (opcional): se `SALAS_USE_API=true`, a reserva de salas passa a usar a API Salas com credenciais (`SALAS_API_EMAIL`, `SALAS_API_PASSWORD`); caso contrário, usa o fluxo legado (escrita no banco do Urano). **[confirmado]** no `.env` local `SALAS_USE_API=false`.
 7. **Pacotes LaTeX** (`texlive`, `texlive-latex-extra`, `texlive-lang-portuguese`) apenas para gerar relatórios. **[confirmado]** no README.
 
@@ -80,15 +82,15 @@ O semestre "atual" é definido por `SchoolTerm::getLatest()`, que retorna o maio
 | Tabela | Papel no fluxo | Colunas relevantes **[confirmado]** |
 |--------|----------------|--------------------------------------|
 | `school_terms` | Semestres letivos | `id`, `year`, `period`, `dtamaxres` |
-| `school_classes` | Turmas | `id`, `codtur`, `coddis`, `numseqdis`, `numofe`, `tiptur`, `nomdis`, `estmtr`, `numvag`, `externa`, `dtainitur`, `dtafimtur`, `historical_avg_applied_at`, `historical_avg_metadata`, `school_term_id`, `room_id`, `fusion_id` |
+| `school_classes` | Turmas | `id`, `codtur`, `coddis`, `numseqdis`, `numofe`, `tiptur`, `nomdis`, `estmtr`, `externa`, `dtainitur`, `dtafimtur`, `historical_avg_applied_at`, `historical_avg_metadata`, `school_term_id`, `room_id`, `fusion_id` |
 | `rooms` | Salas | `id`, `nome`, `assentos` |
 | `class_schedules` | Horários | `id`, `diasmnocp`, `horent`, `horsai` |
 | `class_schedule_school_class` | Pivot turma↔horário | `class_schedule_id`, `school_class_id` |
-| `instructors` + `instructor_school_class` | Docentes e pivot | `nome`, `numpes`, ... |
+| `instructors` + `instructor_school_class` | Docentes e pivot | `codpes`, `nompes`, `codema` (`database/migrations/2022_07_07_110204_create_instructors_table.php:19-22`) |
 | `course_informations` + `course_information_school_class` | Info. de curso (semestre obrigatório) | `coddis`, `numsemidl`, `tipobg` |
 | `courses` | Cursos (sufixos de turma) | `sufixo_codtur` |
 | `fusions` | "Dobradinhas" | `id`, `master_id` |
-| `priorities` | Prioridades | `id`, ... |
+| `priorities` | Prioridades | `room_id`, `school_class_id`, `priority`, `created_at`, `updated_at` (sem coluna `id`; `database/migrations/2022_07_12_153433_create_priorities_table.php:16-23`) |
 | `special_offers`, `observations` | Ofertas especiais e observações | ... |
 | `allocation_states` | Estados de alocação (snapshots) | `id`, `school_term_id`, `name`, `allocations` (JSON), `solver_log_id` |
 | `solver_logs` | Logs de chamadas ao solver | `id`, `school_term_id`, `job_id`, `payload`, `response`, `status`, `allocations_count`, `unassigned_count`, `manual_count`, `dispatched_at`, `responded_at` |
@@ -171,7 +173,7 @@ Antes de disparar, o controller verifica se o solver responde (`/health`). **[co
 |-------|---------------|-------------------|
 | `sync_enrollment` | Atualiza `estmtr` de todas as turmas direto do Replicado antes de executar o solver (`calcEstimadedEnrollment()`) | **Marcado por padrão** na UI **[confirmado]**; mas o construtor do job tem default `false` **[a confirmar]** |
 | `use_skuld_prediction` | Consulta o microsserviço Skuld para inferir `estmtr` e substitui **apenas no payload** (não toca o banco); desativa a estimativa histórica | Desmarcado **[confirmado]** |
-| Estimativa histórica | Método `average_plus_stddev` (média + desvio padrão) para ajustar demanda a partir de histórico de matriculados | `average_plus_stddev` **[confirmado]** |
+| Estimativa histórica | Duas fórmulas vigentes: (1) na importação, `applyToSchoolClass()` persiste média simples arredondada quando a diferença supera 7% (`app/Services/HistoricalEnrollmentService.php:29,71-80`, chamada em `app/Console/Commands/UpdateAllocations.php:181`); (2) no envio ao otimizador, `calculateAdjustedDemand()` usa média acrescida de três desvios-padrão limitada a 100 alunos (`app/Services/HistoricalEnrollmentService.php:42-49,75-80,242-254`) | `average_plus_stddev` no payload do solver; média simples arredondada persistida na importação **[confirmado]** |
 | `use_legacy` | Distribuição legada (sem solver) | Desmarcado **[confirmado]** |
 | `compare_algorithms` | Gera `comparison_reports` comparando solver vs. legado, sem alterar a produção | Desmarcado **[confirmado]** |
 | Pesos de penalidade | `room_allocation` em `config/alocacao.php` (calibrados via Optuna) | Defaults calibrados **[confirmado]** |
@@ -216,7 +218,7 @@ O job `ProcessReservation` faz duas fases: **[confirmado]**
 
 `dtamaxres` do semestre define até quando as reservas são feitas (a `data_fim` de cada reserva). **[confirmado]**
 
-> **Modo de escrita:** com `SALAS_USE_API=true`, as reservas são criadas via **API Salas**; senão, usam o fluxo legado (escrita direta). Pela política AC5, a API é usada com **erro explícito e sem fallback** quando indisponível. **[confirmado]**
+> **Modo de escrita:** com `SALAS_USE_API=true` (padrão `false` em `config/salas.php:47`), as reservas são criadas via **API Salas**; senão, usam o fluxo legado (escrita direta). Pela política AC5, a API é usada com **erro explícito e sem fallback** quando indisponível: `ProcessReservation::shouldFallbackOnError()` retorna `false` fixo (`app/Jobs/ProcessReservation.php:345-349`), sem ler a chave `fallback_to_urano` (`config/salas.php:48`). `SALAS_USE_API` efetivo no ambiente permanece **[a confirmar]** (condição faltante: consultar as variáveis do ambiente). **[confirmado no código]**
 
 ---
 
@@ -225,7 +227,7 @@ O job `ProcessReservation` faz duas fases: **[confirmado]**
 Incertezas levantadas nesta análise, que precisam de validação no ambiente real:
 
 1. **Default do solver (`sync_enrollment`):** o *checkbox* vem **marcado por padrão** na interface (`rooms/index.blade.php`), mas o construtor do job `ProcessRoomDistribution` tem default `false`. Confirmar qual valor o formulário realmente envia em produção (na prática, via UI ele envia `1`). O contexto assumia "provável default true" — confirmar para não depender disso.
-2. **Método de estimativa histórica:** default é `average_plus_stddev` (média + multiplicador de desvio padrão), não "média simples". Confirmar se a operação usa esse método ou `none`.
+2. **Métodos de estimativa histórica:** há duas fórmulas vigentes — na importação, média simples arredondada persistida quando a diferença supera 7% (`app/Services/HistoricalEnrollmentService.php:29,71-80`; `app/Console/Commands/UpdateAllocations.php:181`), e no payload do solver, média acrescida de três desvios-padrão limitada a 100 alunos (`app/Services/HistoricalEnrollmentService.php:42-49,75-80,242-254`; padrão `average_plus_stddev` em `config/alocacao.php:35`). Confirmar se a operação mantém o método no payload ou o desativa com `none` **[a confirmar]** (condição faltante: consultar `HISTORICAL_ESTIMATION_METHOD` no ambiente).
 3. **Sigla `UNIDADE`:** a env `UNIDADE` é usada nas consultas ao Replicado; não está configurada no `.env` local. Preencher com a sigla correta.
 4. **Conexão com o banco do Urano:** as variáveis `DB_*_URANO` não estão no `.env` local; a conexão `urano` usa defaults. Confirmar credenciais/host em produção.
 5. **API Salas:** `SALAS_API_EMAIL`/`SALAS_API_PASSWORD` estão vazios e `SALAS_USE_API=false` no `.env` local. Confirmar qual modo é usado em produção para a etapa de reserva.
