@@ -1,0 +1,52 @@
+# .codar.toml — gerado por `codar init` (0 tokens).
+# Stack detectada: laravel (artisan, composer.json:laravel/framework).
+# Revise somente o necessário; os comandos são modelos fixos e seguros.
+# docker-compose.test.yml detectado: cmd_etapa e cmd_global usam docker compose.
+
+[testes]
+# A suite roda no container de teste: o host nao possui PHP e o alvo
+# "up --abort-on-container-exit" nao propaga o exit code do PHPUnit.
+cmd_etapa = "docker compose -p alocacao-test -f docker-compose.test.yml run --rm --build test"
+cmd_global = "docker compose -p alocacao-test -f docker-compose.test.yml run --rm --build test"
+mutacao = false
+
+[git]
+branch_protegida = ["master"]
+isolar_branch = true
+push_auto = false
+
+[limites]
+max_chamadas_sessao = 120
+abortar_no_limite = false
+# timeout_padrao_s = 60
+
+[airlock]
+sanitizar_padrao = true
+ignorar_padroes = []
+ignorar_termos = []
+
+[visual]
+# url_base = "http://localhost:8000"
+rotas = []
+timeout_pagina = 30000
+# a11y = "caminho/para/axe.min.js"
+
+[eol]
+permitir_rede = false
+cache_ttl_horas = 24
+
+[sast]
+ferramentas = [
+  "semgrep",
+  "opengrep",
+  "osv-scanner",
+  "bandit",
+  "phpstan",
+  "spotbugs",
+]
+
+[perf]
+rotas = []
+tolerancia_latencia_ms = 50
+tolerancia_queries = 0
+# comando_sondagem = "python3 scripts/sondar_perf.py"
