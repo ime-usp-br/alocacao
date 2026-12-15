@@ -166,7 +166,7 @@ class RoomControllerTest extends TestCase
     }
 
     /** @test */
-    public function index_shows_no_compatibility_when_no_unallocated_classes()
+    public function index_hides_no_compatibility_label_when_no_unallocated_classes()
     {
         $term = SchoolTerm::factory()->create();
         $room = Room::factory()->create(['nome' => 'A132', 'assentos' => 45]);
@@ -182,7 +182,7 @@ class RoomControllerTest extends TestCase
         $response = $this->actingAsOperator()->get('/rooms');
 
         $response->assertOk();
-        $response->assertSee('Nenhuma turma compativel');
+        $response->assertDontSee('Nenhuma turma compativel');
     }
 
     /** @test */

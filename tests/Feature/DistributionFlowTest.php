@@ -46,6 +46,7 @@ class DistributionFlowTest extends TestCase
         $class->classschedules()->attach($schedule);
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response([
                 'job_id' => 'flow-123',
             ], 202),
@@ -76,6 +77,7 @@ class DistributionFlowTest extends TestCase
         $class->classschedules()->attach($schedule);
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response([
                 'job_id' => 'flow-config-123',
             ], 202),
@@ -127,6 +129,7 @@ class DistributionFlowTest extends TestCase
         $autoClass->classschedules()->attach($schedule);
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response([
                 'job_id' => 'flow-manual-count',
             ], 202),
@@ -352,10 +355,11 @@ class DistributionFlowTest extends TestCase
         ], now()->addHour());
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response(['job_id' => 'new-job'], 200),
         ]);
 
-        $response = $this->actingAsAdmin()
+        $response = $this->actingAsOperator()
             ->patch('/rooms/distributes', ['rooms_id' => [$room->id]]);
 
         $response->assertRedirect();
@@ -499,6 +503,7 @@ class DistributionFlowTest extends TestCase
         $class->classschedules()->attach($schedule);
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response([
                 'job_id' => 'comfort-zone-123',
             ], 202),
@@ -611,6 +616,7 @@ class DistributionFlowTest extends TestCase
         $classB->classschedules()->attach($scheduleB);
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response([
                 'job_id' => 'cohort-split-123',
             ], 202),

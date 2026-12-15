@@ -380,6 +380,7 @@ class AllocationStateTest extends TestCase
         $class->classschedules()->attach($schedule);
 
         Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
             'http://solver.test/api/v1/solve' => Http::response([
                 'job_id' => 'pre-solver-123',
             ], 202),

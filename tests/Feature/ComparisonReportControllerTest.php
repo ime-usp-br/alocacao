@@ -9,12 +9,19 @@ use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class ComparisonReportControllerTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Permission::firstOrCreate(['name' => 'admin']);
+    }
 
     private function actingAsAdmin(): self
     {
@@ -95,7 +102,7 @@ class ComparisonReportControllerTest extends TestCase
         $response->assertOk();
         $response->assertViewHas('reports');
         $response->assertSee('Comparação de Algoritmos');
-        $response->assertSee('#' . $report->id);
+        $response->assertSee('<td>' . $report->id . '</td>', false);
     }
 
     /** @test */
@@ -107,11 +114,11 @@ class ComparisonReportControllerTest extends TestCase
     }
 
     /** @test */
-    public function guest_is_redirected_on_index()
+    public function guest_is_forbidden_on_index()
     {
         $response = $this->get('/comparison-reports');
 
-        $response->assertRedirect();
+        $response->assertForbidden();
     }
 
     /** @test */
@@ -140,10 +147,7 @@ class ComparisonReportControllerTest extends TestCase
         $response->assertSee('Sumário Estatístico', false);
         $response->assertSee('summaryBarChart', false);
         $response->assertSee('occHistogramChart', false);
-        $response->assertSee('diffOccupancyChart', false);
-        $response->assertSee('diffWasteChart', false);
-        $response->assertSee('diffClaustrophobiaChart', false);
-        $response->assertSee('capacityDeltaChart', false);
+        $response->assertSee('Matriz de Contingência de Bloco', false);
 
         // Scatter: os pontos (demanda, capacidade) são serializados no JSON.
         // Demanda = 100 (estmtr); capacidade solver = 110; capacidade legado = 150.
