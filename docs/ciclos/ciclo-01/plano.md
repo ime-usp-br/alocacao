@@ -65,7 +65,7 @@ Nenhum `DOS-xxx` da Seção 4 da deliberação fica fora desta matriz.
   6. **Minimização de PII e segredos.** `docs/visao-do-sistema.md` não contém valores reais de `DB_PASSWORD`, `SENHAUNICA_SECRET`, `SALAS_API_PASSWORD`, `REPLICADO_PASSWORD`, tokens, connection strings com credencial embutida, hostname/IP de produção sensível, nem amostras reais de `codpes`, `nompes` ou `codema`; exemplos usam placeholders. Verificação: `grep -nEi 'DB_PASSWORD=[^[:space:]]|SENHAUNICA_SECRET=[^[:space:]]|SALAS_API_PASSWORD=[^[:space:]]|REPLICADO_PASSWORD=[^[:space:]]|(mysql|pgsql|redis)://[^:[:space:]]+:[^@[:space:]]+@|codpes[[:space:]]*[:=][[:space:]]*[0-9]{4,}|nompes[[:space:]]*[:=][[:space:]]*[A-Za-zÀ-ú]|codema[[:space:]]*[:=][[:space:]]*[^[:space:]]+' docs/visao-do-sistema.md` não retorna ocorrência.
   7. **Imutabilidade executável.** `git status --short` mostra somente `docs/visao-do-sistema.md` como arquivo novo e nenhuma modificação em `app/`, `config/`, `database/`, `routes/`, `resources/`, `tests/`, `docker/` ou `scripts/` (`INV-001`, `CTN-001`).
 - **Testes obrigatórios (`CTN-001`):** não há arquivo de teste automatizado a criar ou atualizar, pois `INV-001` veda alteração da suíte neste ciclo. A prova de conformidade é auditiva e usa os comandos explícitos dos itens 1, 6 e 7 (`grep -c '^## ' docs/visao-do-sistema.md`; varredura de segredos/PII; `git status --short`).
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-002 — docs(guias): alinhar guias existentes ao documento canonico
 
@@ -93,7 +93,7 @@ Nenhum `DOS-xxx` da Seção 4 da deliberação fica fora desta matriz.
   7. **Revalidação de evidências.** Toda citação `arquivo:linha` inserida nos três guias é revalidada contra o HEAD `860961eab0b7f108d1de3d6798dc0f5d432314fe` no momento da escrita, vedada a transcrição direta das premissas deste plano.
   8. **Imutabilidade e escopo.** `git diff --name-only` comprova que somente `README.md`, `docs/operacao-distribuicao-salas.md` e `docs/deploy/README.md` foram modificados; nenhum arquivo executável ou de auditoria foi tocado (`INV-001`, `CTN-001`).
 - **Testes obrigatórios (`CTN-001`):** não há teste automatizado a criar ou atualizar (`INV-001`). A prova é auditiva e usa `git diff --name-only`, a varredura de segredos/PII do item 6 e a conferência nominal dos itens 2 a 4.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ## 4. Grafo de Dependências (DAG)
 

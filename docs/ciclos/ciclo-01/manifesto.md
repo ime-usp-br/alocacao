@@ -1,23 +1,24 @@
 # Manifesto do Ciclo 01
 
 - **Ciclo:** 01
-- **Status:** em execução
-- **Atualizado em:** 2026-12-14T12:58:22-03:00
-- **Commit base:** não disponível
-- **Commit final:** c80a84bf86e1294cd221af47c51672c5005c0057
-- **Plano durável:** `plano.md` (sha256: e1cf77b146b526b7c05ff1bb6f033e8bc14349a86060e12e8353595bc620a2a1)
+- **Status:** fechado
+- **Atualizado em:** 2026-12-15T09:28:21-03:00
+- **Commit base:** 190462a0a3b108eff8fc521330a6afc0bf4e5946
+- **Commit final:** 9e5eff168dac2c4d65cbd416bd9fdd00f322bcb3
+- **Plano durável:** `plano.md` (sha256: 4206853ecd34d6605abab74898a86cb399c0992db84506bb825966a44924b593)
 - **Deliberação durável:** `deliberacao.md` (sha256: 4cbefb3026bbeed68c59416208348b4b1655862e2eeb47aae2e8e6a7e0525df0)
 
 ## Rastreabilidade das Etapas
 
 | Etapa | Título técnico | Commit | Status |
 | --- | --- | --- | --- |
-| ETP-001 | docs(visao): criar documento canonico as-is do sistema | `pendente` | pendente |
-| ETP-002 | docs(guias): alinhar guias existentes ao documento canonico | `pendente` | pendente |
+| ETP-001 | docs(visao): criar documento canonico as-is do sistema | `a852cc36511d` | concluida |
+| ETP-002 | docs(guias): alinhar guias existentes ao documento canonico | `9e5eff168dac` | concluida |
 
 ## Commits do Ciclo
 
-- nenhum commit de etapa registrado
+- `a852cc36511d` docs(visao): criar documento canonico as-is do sistema
+- `9e5eff168dac` docs(guias): alinhar guias existentes ao documento canonico
 
 ## Artefatos
 
