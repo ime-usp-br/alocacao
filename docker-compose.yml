@@ -127,6 +127,7 @@ x-app-environment: &app-environment
 
   SKULD_URL: ${SKULD_URL:-https://skuld.dos.ime.usp.br}
   SKULD_API_VERSION: ${SKULD_API_VERSION:-v1}
+  SKULD_API_KEY_QUERY: ${SKULD_API_KEY_QUERY:-}
   SKULD_TIMEOUT: ${SKULD_TIMEOUT:-120}
   SKULD_VERIFY_SSL: ${SKULD_VERIFY_SSL:-true}
 
