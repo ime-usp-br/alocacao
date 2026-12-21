@@ -293,11 +293,26 @@ class CheckAllocationConflicts extends Command
 
         $this->line('Consultando o Skuld para confirmar a predição das turmas apertadas (pode levar alguns segundos)...');
 
+        $resultado = null;
+
         try {
-            $predicoes = (new SkuldPredictionService())->predict($term);
+            $resultado = (new SkuldPredictionService())->predictResult($term);
         } catch (\Throwable $e) {
             $this->warn('Não foi possível consultar o Skuld: ' . $e->getMessage());
+        }
+
+        if ($resultado === null || $resultado->isFailure()) {
+            if ($resultado !== null) {
+                $detalhe = $resultado->status !== null ? ' (HTTP ' . $resultado->status . ')' : '';
+                $motivo = $resultado->reason !== null ? ': ' . $resultado->reason : '';
+                $this->warn('Não foi possível consultar o Skuld' . $detalhe . $motivo . '.');
+            }
             $predicoes = [];
+        } elseif ($resultado->isEmpty()) {
+            $this->line('O Skuld não retornou predições para este semestre.');
+            $predicoes = [];
+        } else {
+            $predicoes = $resultado->predictions();
         }
 
         if (empty($predicoes)) {
