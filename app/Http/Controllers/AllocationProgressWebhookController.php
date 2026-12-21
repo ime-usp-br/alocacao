@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\SolverResultService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -13,9 +14,9 @@ class AllocationProgressWebhookController extends Controller
      */
     public function __invoke(Request $request)
     {
-        // if (! $this->tokenIsValid($request)) {
-        //     abort(401, 'Unauthorized');
-        // }
+        if (! SolverResultService::tokenIsValid($request)) {
+            abort(401, 'Unauthorized');
+        }
 
         $validated = $request->validate([
             'job_id' => 'required|string',
@@ -99,20 +100,6 @@ class AllocationProgressWebhookController extends Controller
         ]);
 
         return response()->json(['message' => 'Progress updated'], 200);
-    }
-
-    /**
-     * Validate the webhook token.
-     */
-    private function tokenIsValid(Request $request): bool
-    {
-        $expectedToken = config('alocacao.solver.api_token');
-
-        if (empty($expectedToken)) {
-            return false;
-        }
-
-        return $request->header('X-Webhook-Token') === $expectedToken;
     }
 
     /**

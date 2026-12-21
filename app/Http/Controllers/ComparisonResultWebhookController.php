@@ -6,6 +6,7 @@ use App\Models\ComparisonReport;
 use App\Services\AllocationEvaluatorService;
 use App\Services\AllocationStateService;
 use App\Services\ComparisonAllocationCollector;
+use App\Services\SolverResultService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -34,9 +35,9 @@ class ComparisonResultWebhookController extends Controller
      */
     public function __invoke(Request $request)
     {
-        // if (! $this->tokenIsValid($request)) {
-        //     abort(401, 'Unauthorized');
-        // }
+        if (! SolverResultService::tokenIsValid($request)) {
+            abort(401, 'Unauthorized');
+        }
 
         $validated = $request->validate([
             'job_id' => 'required|string',
@@ -198,20 +199,6 @@ class ComparisonResultWebhookController extends Controller
 
             return response()->json(['message' => 'Failed to evaluate solver result'], 500);
         }
-    }
-
-    /**
-     * Validate the webhook token.
-     */
-    private function tokenIsValid(Request $request): bool
-    {
-        $expectedToken = config('alocacao.solver.api_token');
-
-        if (empty($expectedToken)) {
-            return false;
-        }
-
-        return $request->header('X-Webhook-Token') === $expectedToken;
     }
 
     /**

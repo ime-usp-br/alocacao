@@ -24,6 +24,11 @@ class DistributionFlowTest extends TestCase
         config(['alocacao.solver.api_token' => 'test-token']);
     }
 
+    private function withWebhookToken(): self
+    {
+        return $this->withHeader('X-Webhook-Token', 'test-token');
+    }
+
     private function actingAsOperator(): self
     {
         Role::firstOrCreate(['name' => 'Operador', 'guard_name' => 'web']);
@@ -465,7 +470,7 @@ class DistributionFlowTest extends TestCase
 
         Cache::put("allocation:job:compare-123", $term->id, now()->addHour());
 
-        $response = $this->postJson('/api/webhooks/allocation-result', [
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
             'job_id' => 'compare-123',
             'status' => 'optimal',
             'allocations' => [
@@ -547,7 +552,7 @@ class DistributionFlowTest extends TestCase
                 && $payload['config']['comfort_zone_max_percent'] === 25.0;
         });
 
-        $response = $this->postJson('/api/webhooks/allocation-result', [
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
             'job_id' => 'comfort-zone-123',
             'status' => 'optimal',
             'allocations' => [
@@ -658,7 +663,7 @@ class DistributionFlowTest extends TestCase
             return $payload['config']['split_cohort_penalty'] === 1000.0;
         });
 
-        $response = $this->postJson('/api/webhooks/allocation-result', [
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
             'job_id' => 'cohort-split-123',
             'status' => 'feasible',
             'allocations' => [
@@ -725,7 +730,7 @@ class DistributionFlowTest extends TestCase
 
         Cache::put("allocation:job:split-class-123", $term->id, now()->addHour());
 
-        $response = $this->postJson('/api/webhooks/allocation-result', [
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
             'job_id' => 'split-class-123',
             'status' => 'optimal',
             'allocations' => [],

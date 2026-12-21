@@ -58,8 +58,7 @@ class AllocationWebhookTest extends TestCase
                 'progress' => 50,
             ]);
 
-        // Token validation is currently disabled; unknown job returns 404
-        $response->assertNotFound();
+        $response->assertUnauthorized();
     }
 
     /** @test */
