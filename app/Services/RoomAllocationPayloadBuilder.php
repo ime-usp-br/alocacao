@@ -40,10 +40,10 @@ class RoomAllocationPayloadBuilder
      * @param SchoolTerm $schoolTerm Semestre letivo alvo.
      * @param array<int> $roomIds IDs das salas disponiveis para alocacao.
      * @param array<string, mixed> $overrides Sobrescritas para o bloco config (opcional).
-     * @param array<string, int> $skuldPredicoes Predicoes do Skuld (coddis|codtur => estmtr)
-     *        que substituem o estmtr APENAS no payload, sem tocar o banco local. Quando
-     *        nao-vazio, forca historical_estimation_method = 'none' (o Skuld passa a ser
-     *        a fonte de inferencia do estmtr).
+     * @param array<string, int> $skuldPredicoes Predições do Skuld (coddis|codtur => capacidade_sugerida)
+     *        substituem a demanda APENAS no payload, sem tocar o banco local. Quando
+     *        não-vazio, força historical_estimation_method = 'none'; turmas ausentes no
+     *        mapa usam o estmtr local bruto, sem estimativa histórica.
      * @return array<string, mixed> Array estruturado pronto para json_encode.
      */
     public function build(SchoolTerm $schoolTerm, array $roomIds, array $overrides = [], array $skuldPredicoes = []): array
@@ -250,21 +250,27 @@ class RoomAllocationPayloadBuilder
         $historicalAdjustmentApplied = false;
         $historicalAdjustmentMetadata = [];
 
-        foreach ($classes as $class) {
-            $adjusted = $this->historicalService->calculateAdjustedDemand($class);
-            $demandValue = (int) $adjusted['demand'];
+        $skuldAtiva = ! empty($this->skuldPredicoes);
 
-            // A predicao do Skuld (quando presente) prevalece sobre qualquer
-            // estimativa: substitui o estmtr APENAS no payload, sem tocar o
-            // banco local. Quando o Skuld esta ativo, a estimativa historica ja
-            // foi forçada para 'none' em build(), logo $adjusted e o estmtr
-            // puro do banco.
+        foreach ($classes as $class) {
             $skuldKey = "{$class->coddis}|{$class->codtur}";
-            if (! empty($this->skuldPredicoes) && array_key_exists($skuldKey, $this->skuldPredicoes)) {
-                $demandValue = (int) $this->skuldPredicoes[$skuldKey];
+
+            // Presente na resposta 200 da Skuld: usa a capacidade_sugerida
+            // mapeada pela chave exata coddis|codtur, sem tocar o banco local.
+            if ($skuldAtiva && array_key_exists($skuldKey, $this->skuldPredicoes)) {
+                $adjustedDemands[] = (int) $this->skuldPredicoes[$skuldKey];
+                continue;
             }
 
-            $adjustedDemands[] = $demandValue;
+            // Ausente na resposta 200 da Skuld: usa o estmtr local bruto,
+            // sem aplicacao de estimativa historica.
+            if ($skuldAtiva) {
+                $adjustedDemands[] = (int) $class->estmtr;
+                continue;
+            }
+
+            $adjusted = $this->historicalService->calculateAdjustedDemand($class);
+            $adjustedDemands[] = (int) $adjusted['demand'];
 
             if ($adjusted['applied']) {
                 $historicalAdjustmentApplied = true;

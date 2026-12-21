@@ -34,6 +34,14 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
 
     public ?int $comparisonReportId = null;
 
+    /**
+     * Resolução única da Skuld para o job (config + predições), reutilizada
+     * pelo relatório e pelo payload.
+     *
+     * @var array{solver_config: array, predicoes: array<string, int>}|null
+     */
+    private ?array $skuldResolution = null;
+
     public int $timeout = 1800;
     public int $tries = 1;
     public int $uniqueFor = 3600;
@@ -65,7 +73,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
         $report = ComparisonReport::create([
             'school_term_id' => $term->id,
             'base_allocation_state_id' => $baseState->id,
-            'solver_config' => $this->resolveSkuldSolverConfig(),
+            'solver_config' => $this->resolveSkuldSolverConfig($term),
             'status' => 'processing',
         ]);
         $this->comparisonReportId = $report->id;
@@ -101,7 +109,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             //    heuristica legada. A construcao e pura (leituras), logo o
             //    rollback posterior nao afeta o array em memoria.
             $solverPayload = (new RoomAllocationPayloadBuilder())
-                ->build($term, $this->roomIds, $this->resolveSkuldSolverConfig(), $this->resolveSkuldPredicoes($term));
+                ->build($term, $this->roomIds, $this->resolveSkuldSolverConfig($term), $this->resolveSkuldPredicoes($term));
 
             // 3. Executa a heuristica legada sincronamente dentro do
             //    contexto transacional. Suas escritas em school_classes
@@ -313,42 +321,77 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
     }
 
     /**
+     * Resolve uma unica vez o estado tipado da Skuld para o semestre.
+     * So ativa a previsão quando o estado e `ok` com predições; em
+     * `vazio`/`falha` preserva o historical_estimation_method configurado pelo
+     * operador e o estmtr local.
+     *
+     * @return array{solver_config: array, predicoes: array<string, int>}
+     */
+    private function resolveSkuld(SchoolTerm $term): array
+    {
+        if ($this->skuldResolution !== null) {
+            return $this->skuldResolution;
+        }
+
+        if (! $this->useSkuldPrediction) {
+            return $this->skuldResolution = [
+                'solver_config' => $this->solverConfig,
+                'predicoes' => [],
+            ];
+        }
+
+        $resultado = (new SkuldPredictionService())->predictResult($term);
+
+        if ($resultado->isOk() && ! empty($resultado->predictions())) {
+            $config = $this->solverConfig;
+            $config['historical_estimation_method'] = 'none';
+
+            Log::info('ProcessAlgorithmComparison: skuld predictions resolved', [
+                'school_term_id' => $this->schoolTermId,
+                'skuld_state' => $resultado->state(),
+                'skuld_status' => $resultado->status(),
+                'skuld_predictions' => count($resultado->predictions()),
+            ]);
+
+            return $this->skuldResolution = [
+                'solver_config' => $config,
+                'predicoes' => $resultado->predictions(),
+            ];
+        }
+
+        Log::warning('ProcessAlgorithmComparison: skuld fallback local', [
+            'school_term_id' => $this->schoolTermId,
+            'skuld_state' => $resultado->state(),
+            'skuld_status' => $resultado->status(),
+            'skuld_reason' => $resultado->reason(),
+        ]);
+
+        return $this->skuldResolution = [
+            'solver_config' => $this->solverConfig,
+            'predicoes' => [],
+        ];
+    }
+
+    /**
      * Resolve as predições do Skuld para o semestre (mapa coddis|codtur =>
-     * estmtr). Retorna vazio quando a previsão está desativada. O estmtr do
-     * banco local NÃO é sobrescrito.
+     * capacidade_sugerida). Retorna vazio quando a previsão está desativada
+     * ou indisponível. O estmtr do banco local NÃO é sobrescrito.
      *
      * @return array<string, int>
      */
     private function resolveSkuldPredicoes(SchoolTerm $term): array
     {
-        if (! $this->useSkuldPrediction) {
-            return [];
-        }
-
-        $predicoes = (new SkuldPredictionService())->predict($term);
-
-        Log::info('ProcessAlgorithmComparison: skuld predictions resolved', [
-            'school_term_id' => $this->schoolTermId,
-            'skuld_predictions' => count($predicoes),
-        ]);
-
-        return $predicoes;
+        return $this->resolveSkuld($term)['predicoes'];
     }
 
     /**
      * Retorna o solverConfig com a estimativa histórica de calouros forçada
-     * para 'none' quando a previsão do Skuld está ativa. O Skuld passa a ser
-     * a fonte de inferência do estmtr.
+     * para 'none' apenas quando a Skuld respondeu `ok` com predições. Em
+     * falha/vazio preserva o método configurado pelo operador.
      */
-    private function resolveSkuldSolverConfig(): array
+    private function resolveSkuldSolverConfig(SchoolTerm $term): array
     {
-        if (! $this->useSkuldPrediction) {
-            return $this->solverConfig;
-        }
-
-        $config = $this->solverConfig;
-        $config['historical_estimation_method'] = 'none';
-
-        return $config;
+        return $this->resolveSkuld($term)['solver_config'];
     }
 }

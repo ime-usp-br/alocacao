@@ -73,8 +73,10 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
                 });
         }
 
+        $skuldPredicoes = $this->resolveSkuldPredicoes($term);
+
         $payload = (new RoomAllocationPayloadBuilder())
-            ->build($term, $this->roomIds, $this->solverConfig, $this->resolveSkuldPredicoes($term));
+            ->build($term, $this->roomIds, $this->solverConfig, $skuldPredicoes);
 
         $solverUrl = rtrim(config('alocacao.solver.url'), '/');
         $apiToken = config('alocacao.solver.api_token');
@@ -176,9 +178,10 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
     }
 
     /**
-     * Resolve as predições do Skuld para o semestre, forçando a estimativa
-     * histórica de calouros para 'none' (o Skuld passa a ser a fonte de
-     * inferência do estmtr). O estmtr do banco local NÃO é sobrescrito.
+     * Resolve as predições do Skuld para o semestre. So ativa a previsão
+     * (e desliga a estimativa histórica no payload) quando o resultado tipado
+     * está em `ok` com predições; em `vazio`/`falha` preserva o
+     * historical_estimation_method configurado pelo operador e o estmtr local.
      *
      * @return array<string, int> Mapa coddis|codtur => estmtr previsto.
      */
@@ -188,17 +191,28 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
             return [];
         }
 
-        // Trava a estimativa histórica de calouros como desligada, mesmo que o
-        // Skuld esteja indisponível ou retorne vazio.
-        $this->solverConfig['historical_estimation_method'] = 'none';
+        $resultado = (new SkuldPredictionService())->predictResult($term);
 
-        $predicoes = (new SkuldPredictionService())->predict($term);
+        if ($resultado->isOk() && ! empty($resultado->predictions())) {
+            $this->solverConfig['historical_estimation_method'] = 'none';
 
-        Log::info('ProcessRoomDistribution: skuld predictions resolved', [
+            Log::info('ProcessRoomDistribution: skuld predictions resolved', [
+                'school_term_id' => $this->schoolTermId,
+                'skuld_state' => $resultado->state(),
+                'skuld_status' => $resultado->status(),
+                'skuld_predictions' => count($resultado->predictions()),
+            ]);
+
+            return $resultado->predictions();
+        }
+
+        Log::warning('ProcessRoomDistribution: skuld fallback local', [
             'school_term_id' => $this->schoolTermId,
-            'skuld_predictions' => count($predicoes),
+            'skuld_state' => $resultado->state(),
+            'skuld_status' => $resultado->status(),
+            'skuld_reason' => $resultado->reason(),
         ]);
 
-        return $predicoes;
+        return [];
     }
 }
