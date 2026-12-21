@@ -389,7 +389,7 @@ class DistributionFlowTest extends TestCase
         Http::fake([
             'http://solver.test/api/v1/jobs/fallback-123/result' => Http::response([
                 'job_id' => 'fallback-123',
-                'status' => 'success',
+                'status' => 'optimal',
                 'allocations' => [
                     ['group_id' => $class->id, 'room_id' => $room->id],
                 ],

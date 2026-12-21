@@ -34,6 +34,7 @@ use App\Models\Fusion;
 use App\Models\SolverLog;
 use App\Services\ReservationApiService;
 use App\Services\AllocationStateService;
+use App\Services\SolverResultService;
 use Illuminate\Support\Facades\Auth;
 
 
@@ -563,8 +564,13 @@ class RoomController extends Controller
             return back();
         }
 
-        if (in_array($cached['status'], ['completed'])) {
-            Session::put("alert-info", "A distribuição já foi concluída.");
+        if (SolverResultService::isTerminalStatus($cached['status'] ?? null)) {
+            Session::put(
+                "alert-info",
+                ($cached['status'] ?? null) === 'completed'
+                    ? "A distribuição já foi concluída."
+                    : "A distribuição já foi finalizada."
+            );
             return back();
         }
 
@@ -590,42 +596,102 @@ class RoomController extends Controller
 
             $response = $http->get("{$solverUrl}/api/v1/jobs/{$jobId}/result");
 
+            if ($response->status() === 425) {
+                Session::put("alert-warning", "O solver ainda está processando este job. Tente novamente em instantes.");
+                return back();
+            }
+
             if (! $response->successful()) {
                 Session::put("alert-danger", "O solver não possui resultado disponível para este job.");
                 return back();
             }
 
             $data = $response->json();
-            $assignments = $data['allocations'] ?? [];
-            $unassignedGroups = $data['unassigned_groups'] ?? [];
 
-            $manualCount = 0;
-            $autoCount = 0;
+            if (! is_array($data)) {
+                Session::put("alert-danger", "Resposta inválida do solver ao tentar resgatar o resultado.");
+                return back();
+            }
 
-            DB::transaction(function () use ($assignments, $unassignedGroups, &$manualCount, &$autoCount) {
-                foreach ($assignments as $assignment) {
-                    SchoolClass::where('id', $assignment['group_id'])->update(['room_id' => $assignment['room_id']]);
-                    $autoCount++;
-                }
+            $result = SolverResultService::applyResult($data, [
+                'mode' => 'rescue',
+                'school_term_id' => $schoolterm->id,
+                'active_job_id' => $jobId,
+                'active_status' => $cached['status'] ?? null,
+                'apply' => true,
+            ]);
 
-                if (! empty($unassignedGroups)) {
-                    $alreadyAllocated = SchoolClass::whereIn('id', $unassignedGroups)
-                        ->whereNotNull('room_id')
-                        ->pluck('id')
-                        ->toArray();
+            if ($result['outcome'] === 'ignored') {
+                Session::put("alert-info", $result['message']);
+                return back();
+            }
 
-                    $toClear = array_diff($unassignedGroups, $alreadyAllocated);
-                    if (! empty($toClear)) {
-                        SchoolClass::whereIn('id', $toClear)->update(['room_id' => null]);
-                    }
+            if ($result['outcome'] === 'rejected') {
+                Log::warning('RoomController@fallbackDistribution: rejecting divergent solver result', [
+                    'job_id' => $jobId,
+                    'school_term_id' => $schoolterm->id,
+                    'reason' => $result['reason'],
+                ]);
+                Session::put("alert-danger", "O resultado do solver foi rejeitado por divergência com o job ativo.");
+                return back();
+            }
 
-                    $manualCount = count($alreadyAllocated);
-                }
-            });
+            if ($result['outcome'] === 'failed') {
+                $cached['status'] = 'error';
+                $cached['progress'] = 100;
+                $cached['message'] = 'Erro no solver';
+                $cached['finished_at'] = now()->toIso8601String();
+                Cache::put("allocation:{$schoolterm->id}", $cached, now()->addHours(4));
 
-            $suggestions = $data['suggestions'] ?? [];
+                SolverLog::where('job_id', $jobId)->update([
+                    'response' => $data,
+                    'status' => 'error',
+                    'responded_at' => now(),
+                ]);
+
+                Log::error('RoomController@fallbackDistribution: solver reported failure', [
+                    'job_id' => $jobId,
+                    'school_term_id' => $schoolterm->id,
+                    'solver_status' => $result['solver_status'],
+                    'reason' => $result['reason'],
+                ]);
+
+                Session::put("alert-danger", "O solver retornou falha para este job. O resultado não foi aplicado.");
+                return back();
+            }
+
+            $autoCount = $result['auto_count'];
+            $manualCount = $result['manual_count'];
+            $unassignedCount = $result['unassigned_count'];
+
+            $suggestions = $result['suggestions'];
             if (! empty($suggestions)) {
                 Cache::put("allocation_suggestions:{$schoolterm->id}", $suggestions, now()->addDays(7));
+            }
+
+            if ($result['outcome'] === 'partial') {
+                Cache::put("allocation:{$schoolterm->id}", [
+                    'job_id' => $jobId,
+                    'status' => 'partial',
+                    'partial' => true,
+                    'progress' => 100,
+                    'message' => 'Distribuição parcial/interrompida (via resgate): o solver parou antes de concluir.',
+                    'finished_at' => now()->toIso8601String(),
+                    'assignments_count' => $autoCount,
+                    'unassigned_count' => $unassignedCount,
+                    'manual_count' => $manualCount,
+                ], now()->addHours(4));
+
+                SolverLog::where('job_id', $jobId)->update([
+                    'response' => array_merge($data, ['partial' => true]),
+                    'status' => 'stopped',
+                    'allocations_count' => $autoCount,
+                    'unassigned_count' => $unassignedCount,
+                    'responded_at' => now(),
+                ]);
+
+                Session::put("alert-warning", "Resultado parcial resgatado: o solver foi interrompido antes da conclusão.");
+                return back();
             }
 
             Cache::put("allocation:{$schoolterm->id}", [
@@ -635,9 +701,17 @@ class RoomController extends Controller
                 'message' => 'Distribuição concluída (via resgate)',
                 'finished_at' => now()->toIso8601String(),
                 'assignments_count' => $autoCount,
-                'unassigned_count' => count($unassignedGroups) - $manualCount,
+                'unassigned_count' => $unassignedCount,
                 'manual_count' => $manualCount,
             ], now()->addHours(4));
+
+            SolverLog::where('job_id', $jobId)->update([
+                'response' => $data,
+                'status' => $result['solver_status'],
+                'allocations_count' => $autoCount,
+                'unassigned_count' => $unassignedCount,
+                'responded_at' => now(),
+            ]);
 
             Session::put("alert-info", "Resultado resgatado e aplicado com sucesso.");
         } catch (\Exception $e) {

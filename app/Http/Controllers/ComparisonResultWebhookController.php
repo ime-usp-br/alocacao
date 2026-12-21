@@ -41,7 +41,7 @@ class ComparisonResultWebhookController extends Controller
 
         $validated = $request->validate([
             'job_id' => 'required|string',
-            'status' => 'required|string|in:optimal,feasible,stopped,infeasible,error',
+            'status' => 'nullable',
             'allocations' => 'nullable|array',
             'allocations.*.group_id' => 'required_with:allocations|integer',
             'allocations.*.room_id' => 'required_with:allocations|integer',
@@ -50,10 +50,8 @@ class ComparisonResultWebhookController extends Controller
             'solve_time_seconds' => 'nullable|numeric|min:0',
         ]);
 
+        $payload = $request->all();
         $jobId = $validated['job_id'];
-        $status = $validated['status'];
-        $assignments = $validated['allocations'] ?? [];
-        $unassignedGroups = $validated['unassigned_groups'] ?? [];
         $solveTimeSeconds = $validated['solve_time_seconds'] ?? null;
 
         $reportId = $this->findComparisonReportIdByJobId($jobId);
@@ -91,30 +89,47 @@ class ComparisonResultWebhookController extends Controller
             return response()->json(['message' => 'Ignored. Report already finished.'], 200);
         }
 
-        // Falhas reportadas pelo solver nao possuem alocacoes uteis.
-        if (in_array($status, ['infeasible', 'error'], true)) {
+        $result = SolverResultService::applyResult($payload, [
+            'mode' => 'comparison',
+            'school_term_id' => $report->school_term_id,
+            'active_job_id' => $jobId,
+            'active_status' => $report->status,
+            'apply' => false,
+        ]);
+
+        if ($result['outcome'] === 'ignored') {
+            return response()->json(['message' => $result['message']], 200);
+        }
+
+        if ($result['outcome'] === 'rejected') {
+            Log::warning('ComparisonResultWebhook: rejecting divergent solver result', [
+                'job_id' => $jobId,
+                'report_id' => $report->id,
+                'reason' => $result['reason'],
+            ]);
+
+            return response()->json(['message' => 'Rejected. Invalid solver result.'], 422);
+        }
+
+        if ($result['outcome'] === 'failed') {
             $report->update(['status' => 'failed']);
+
+            $isInvalid = in_array($result['reason'], ['invalid_status', 'solve_error_response'], true);
 
             Log::error('ComparisonResultWebhook: solver reported failure for comparison', [
                 'job_id' => $jobId,
                 'report_id' => $report->id,
-                'solver_status' => $status,
+                'solver_status' => $result['solver_status'],
+                'reason' => $result['reason'],
             ]);
 
-            return response()->json(['message' => 'Comparison marked as failed'], 200);
+            return response()->json([
+                'message' => $isInvalid ? 'Comparison marked as failed: invalid solver result' : 'Comparison marked as failed',
+            ], $isInvalid ? 422 : 200);
         }
 
-        // Converte o array de alocacoes do solver [{group_id, room_id}] no
-        // formato esperado pela politica de escrita. O group_id do solver
-        // corresponde ao id da SchoolClass mestre da fusao (mesma convensao
-        // do AllocationResultWebhookController).
-        $solverAssignments = [];
-        foreach ($assignments as $assignment) {
-            $solverAssignments[] = [
-                'group_id' => (int) $assignment['group_id'],
-                'room_id' => (int) $assignment['room_id'],
-            ];
-        }
+        $solverAssignments = $result['assignments'];
+        $unassignedGroups = $result['unassigned_groups'];
 
         $baseState = $report->baseAllocationState;
 
@@ -137,9 +152,9 @@ class ComparisonResultWebhookController extends Controller
 
             AllocationStateService::restore($baseState);
 
-            $collector = new ComparisonAllocationCollector();
-            $collector->applySolverAssignmentsToDatabase($solverAssignments, $unassignedGroups);
+            SolverResultService::applyAssignments($solverAssignments, $unassignedGroups);
 
+            $collector = new ComparisonAllocationCollector();
             $rawAllocations = $collector->collectFromDatabase($report->schoolTerm);
 
             DB::rollBack();
@@ -174,20 +189,25 @@ class ComparisonResultWebhookController extends Controller
                 $manualUnitIds
             );
 
+            $reportStatus = $result['outcome'] === 'partial' ? 'partial' : 'completed';
+
             $report->update([
                 'solver_metrics' => $metrics,
                 'solver_raw_allocations' => $rawAllocations,
-                'status' => 'completed',
+                'status' => $reportStatus,
             ]);
 
-            Log::info('ComparisonResultWebhook: comparison report completed', [
+            Log::info('ComparisonResultWebhook: comparison report evaluated', [
                 'job_id' => $jobId,
                 'report_id' => $report->id,
+                'status' => $reportStatus,
                 'allocations_count' => count($rawAllocations),
                 'allocation_rate' => $metrics['allocation_rate'],
             ]);
 
-            return response()->json(['message' => 'Comparison report completed'], 200);
+            return response()->json([
+                'message' => $reportStatus === 'partial' ? 'Comparison report partially evaluated' : 'Comparison report completed',
+            ], 200);
         } catch (\Throwable $e) {
             $report->update(['status' => 'failed']);
 

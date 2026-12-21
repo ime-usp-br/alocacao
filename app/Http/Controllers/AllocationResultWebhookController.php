@@ -11,7 +11,6 @@ use App\Models\SolverLog;
 use App\Services\SolverResultService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class AllocationResultWebhookController extends Controller
@@ -27,7 +26,7 @@ class AllocationResultWebhookController extends Controller
 
         $validated = $request->validate([
             'job_id' => 'required|string',
-            'status' => 'required|string|in:optimal,feasible,stopped,infeasible,error',
+            'status' => 'nullable',
             'allocations' => 'nullable|array',
             'allocations.*.group_id' => 'required_with:allocations|integer',
             'allocations.*.room_id' => 'required_with:allocations|integer',
@@ -40,11 +39,8 @@ class AllocationResultWebhookController extends Controller
             'metrics' => 'nullable|array',
         ]);
 
+        $payload = $request->all();
         $jobId = $validated['job_id'];
-        $status = $validated['status'];
-        $assignments = $validated['allocations'] ?? [];
-        $unassignedGroups = $validated['unassigned_groups'] ?? [];
-        $suggestions = $validated['suggestions'] ?? [];
 
         $schoolTermId = $this->findSchoolTermIdByJobId($jobId);
 
@@ -69,66 +65,14 @@ class AllocationResultWebhookController extends Controller
             return response()->json(['message' => 'Ignored. Obsolete job.'], 200);
         }
 
-        // Ignore results for jobs that were cancelled by the user
-        if (($activeJob['status'] ?? '') === 'cancelled') {
-            Log::info('AllocationResultWebhook: ignoring result for cancelled job', [
-                'job_id' => $jobId,
-                'school_term_id' => $schoolTermId,
-            ]);
-
-            return response()->json(['message' => 'Ignored. Job was cancelled.'], 200);
-        }
-
-        if ($status === 'error') {
-            $activeJob['status'] = 'error';
-            $activeJob['progress'] = 100;
-            $activeJob['message'] = 'Erro no solver';
-            $activeJob['finished_at'] = now()->toIso8601String();
-            Cache::put($cacheKey, $activeJob, now()->addHours(4));
-
-            SolverLog::where('job_id', $jobId)->update([
-                'response' => $validated,
-                'status' => $status,
-                'responded_at' => now(),
-            ]);
-
-            Log::error('AllocationResultWebhook: solver reported error', [
-                'job_id' => $jobId,
-                'school_term_id' => $schoolTermId,
-            ]);
-
-            return response()->json(['message' => 'Error recorded'], 200);
-        }
-
-        $manualCount = 0;
-        $autoCount = 0;
-
         try {
-            DB::transaction(function () use ($assignments, $unassignedGroups, &$manualCount, &$autoCount) {
-                // Apply allocated room_ids
-                foreach ($assignments as $assignment) {
-                    $groupId = $assignment['group_id'];
-                    $roomId = $assignment['room_id'];
-
-                    SchoolClass::where('id', $groupId)->update(['room_id' => $roomId]);
-                    $autoCount++;
-                }
-
-                // Clear unassigned groups, but preserve manual allocations
-                if (! empty($unassignedGroups)) {
-                    $alreadyAllocated = SchoolClass::whereIn('id', $unassignedGroups)
-                        ->whereNotNull('room_id')
-                        ->pluck('id')
-                        ->toArray();
-
-                    $toClear = array_diff($unassignedGroups, $alreadyAllocated);
-                    if (! empty($toClear)) {
-                        SchoolClass::whereIn('id', $toClear)->update(['room_id' => null]);
-                    }
-
-                    $manualCount = count($alreadyAllocated);
-                }
-            });
+            $result = SolverResultService::applyResult($payload, [
+                'mode' => 'production',
+                'school_term_id' => $schoolTermId,
+                'active_job_id' => $jobId,
+                'active_status' => $activeJob['status'] ?? null,
+                'apply' => true,
+            ]);
         } catch (\Exception $e) {
             Log::error('AllocationResultWebhook: failed to apply results atomically', [
                 'job_id' => $jobId,
@@ -145,7 +89,59 @@ class AllocationResultWebhookController extends Controller
             return response()->json(['message' => 'Failed to apply results'], 500);
         }
 
-        // Store suggestions (real split-class hints) for manual review
+        if ($result['outcome'] === 'ignored') {
+            Log::info('AllocationResultWebhook: ignoring result for terminal job', [
+                'job_id' => $jobId,
+                'school_term_id' => $schoolTermId,
+                'reason' => $result['reason'],
+            ]);
+
+            return response()->json(['message' => $result['message']], 200);
+        }
+
+        if ($result['outcome'] === 'rejected') {
+            Log::warning('AllocationResultWebhook: rejecting divergent solver result', [
+                'job_id' => $jobId,
+                'school_term_id' => $schoolTermId,
+                'reason' => $result['reason'],
+            ]);
+
+            return response()->json(['message' => 'Rejected. Invalid solver result.'], 422);
+        }
+
+        if ($result['outcome'] === 'failed') {
+            $activeJob['status'] = 'error';
+            $activeJob['progress'] = 100;
+            $activeJob['message'] = 'Erro no solver';
+            $activeJob['finished_at'] = now()->toIso8601String();
+            Cache::put($cacheKey, $activeJob, now()->addHours(4));
+
+            SolverLog::where('job_id', $jobId)->update([
+                'response' => $payload,
+                'status' => 'error',
+                'responded_at' => now(),
+            ]);
+
+            Log::error('AllocationResultWebhook: solver reported failure', [
+                'job_id' => $jobId,
+                'school_term_id' => $schoolTermId,
+                'solver_status' => $result['solver_status'],
+                'reason' => $result['reason'],
+            ]);
+
+            if (in_array($result['reason'], ['invalid_status', 'solve_error_response'], true)) {
+                return response()->json(['message' => 'Invalid solver result'], 422);
+            }
+
+            return response()->json(['message' => 'Error recorded'], 200);
+        }
+
+        $autoCount = $result['auto_count'];
+        $manualCount = $result['manual_count'];
+        $unassignedCount = $result['unassigned_count'];
+        $suggestions = $result['suggestions'];
+
+        // Store ideas (real split-class hints) for manual review
         if (! empty($suggestions)) {
             Cache::put(
                 "allocation_suggestions:{$schoolTermId}",
@@ -157,6 +153,36 @@ class AllocationResultWebhookController extends Controller
             );
         }
 
+        if ($result['outcome'] === 'partial') {
+            $activeJob['status'] = 'partial';
+            $activeJob['partial'] = true;
+            $activeJob['progress'] = 100;
+            $activeJob['message'] = 'Distribuição parcial/interrompida: o solver parou antes de concluir.';
+            $activeJob['finished_at'] = now()->toIso8601String();
+            $activeJob['assignments_count'] = $autoCount;
+            $activeJob['unassigned_count'] = $unassignedCount;
+            $activeJob['manual_count'] = $manualCount;
+            Cache::put($cacheKey, $activeJob, now()->addHours(4));
+
+            SolverLog::where('job_id', $jobId)->update([
+                'response' => array_merge($payload, ['partial' => true]),
+                'status' => 'stopped',
+                'allocations_count' => $autoCount,
+                'unassigned_count' => $unassignedCount,
+                'responded_at' => now(),
+            ]);
+
+            Log::info('AllocationResultWebhook: partial results applied', [
+                'job_id' => $jobId,
+                'school_term_id' => $schoolTermId,
+                'assignments_count' => $autoCount,
+                'unassigned_count' => $unassignedCount,
+                'manual_count' => $manualCount,
+            ]);
+
+            return response()->json(['message' => 'Partial results applied'], 200);
+        }
+
         $comparisonMessage = $this->buildComparisonMessage($jobId, $schoolTermId);
 
         $activeJob['status'] = 'completed';
@@ -164,15 +190,16 @@ class AllocationResultWebhookController extends Controller
         $activeJob['message'] = $comparisonMessage ?? 'Distribuição concluída';
         $activeJob['finished_at'] = now()->toIso8601String();
         $activeJob['assignments_count'] = $autoCount;
-        $activeJob['unassigned_count'] = count($unassignedGroups) - $manualCount;
+        $activeJob['unassigned_count'] = $unassignedCount;
         $activeJob['manual_count'] = $manualCount;
+        unset($activeJob['partial']);
         Cache::put($cacheKey, $activeJob, now()->addHours(4));
 
         SolverLog::where('job_id', $jobId)->update([
-            'response' => $validated,
-            'status' => $status,
+            'response' => $payload,
+            'status' => $result['solver_status'],
             'allocations_count' => $autoCount,
-            'unassigned_count' => count($unassignedGroups) - $manualCount,
+            'unassigned_count' => $unassignedCount,
             'responded_at' => now(),
         ]);
 
@@ -180,7 +207,7 @@ class AllocationResultWebhookController extends Controller
             'job_id' => $jobId,
             'school_term_id' => $schoolTermId,
             'assignments_count' => $autoCount,
-            'unassigned_count' => count($unassignedGroups) - $manualCount,
+            'unassigned_count' => $unassignedCount,
             'manual_count' => $manualCount,
         ]);
 

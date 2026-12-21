@@ -70,7 +70,7 @@ class AllocationProgressWebhookController extends Controller
         }
 
         // Ignore out-of-order progress updates and terminal statuses
-        $terminalStatuses = ['completed', 'error', 'cancelled'];
+        $terminalStatuses = SolverResultService::TERMINAL_STATUSES;
         $isTerminal = in_array($existing['status'] ?? '', $terminalStatuses, true);
         $currentProgress = $existing['progress'] ?? 0;
 
@@ -88,7 +88,7 @@ class AllocationProgressWebhookController extends Controller
 
         $existing['progress'] = $progress;
         $existing['message'] = $message;
-        $existing['status'] = $progress >= 100 ? 'completed' : 'solving';
+        $existing['status'] = 'solving';
         $existing['updated_at'] = now()->toIso8601String();
 
         Cache::put($cacheKey, $existing, now()->addHours(4));
