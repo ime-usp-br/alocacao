@@ -35,6 +35,36 @@ class RoomAllocationPayloadBuilder
     }
 
     /**
+     * Retorna a lista fechada de chaves aceitas no bloco config do payload.
+     *
+     * @return array<int, string>
+     */
+    public static function schemaConfigKeys(): array
+    {
+        return [
+            'strict_capacity',
+            'block_b_restriction_for_pos',
+            'block_a_restriction_for_freshmen',
+            'undergrad_in_block_a_penalty',
+            'pos_in_block_b_penalty',
+            'waste_penalty',
+            'claustrophobia_penalty',
+            'comfort_zone_min_percent',
+            'comfort_zone_max_percent',
+            'split_class_penalty',
+            'split_cohort_penalty',
+            'unassigned_penalty',
+            'time_limit_seconds',
+            'historical_estimation_method',
+            'historical_threshold_percent',
+            'historical_lookback_years',
+            'historical_min_years',
+            'historical_cap',
+            'historical_stddev_multiplier',
+        ];
+    }
+
+    /**
      * Constroi o payload JSON para o microservico Python OR-Tools.
      *
      * @param SchoolTerm $schoolTerm Semestre letivo alvo.
@@ -473,9 +503,12 @@ class RoomAllocationPayloadBuilder
      */
     private function buildConfig(array $overrides): array
     {
-        $defaults = config('alocacao.room_allocation', []);
+        $allowedKeys = array_flip(self::schemaConfigKeys());
 
-        return array_merge($defaults, $overrides);
+        $defaults = array_intersect_key(config('alocacao.room_allocation', []), $allowedKeys);
+        $filteredOverrides = array_intersect_key($overrides, $allowedKeys);
+
+        return array_merge($defaults, $filteredOverrides);
     }
 
     /**

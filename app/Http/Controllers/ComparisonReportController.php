@@ -7,6 +7,7 @@ use App\Models\Room;
 use App\Models\SchoolClass;
 use App\Services\AllocationEvaluatorService;
 use App\Services\ComparisonAllocationCollector;
+use App\Services\RoomAllocationPayloadBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -47,7 +48,10 @@ class ComparisonReportController extends Controller
 
         $scatterData = $this->buildScatterData($report);
 
-        $solverConfig = $report->solver_config ?? [];
+        $solverConfig = array_intersect_key(
+            $report->solver_config ?? [],
+            array_flip(RoomAllocationPayloadBuilder::schemaConfigKeys())
+        );
 
         $comfortZone = [
             'min_percent' => (float) ($solverConfig['comfort_zone_min_percent'] ?? config('alocacao.room_allocation.comfort_zone_min_percent', 10.0)),

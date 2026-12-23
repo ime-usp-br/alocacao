@@ -167,10 +167,6 @@
                                 <div class="font-weight-bold small">{{ $solverConfig['unassigned_penalty'] ?? '-' }}</div>
                             </div>
                             <div class="col-md-3 col-6 mb-2">
-                                <span class="text-muted small">Peso de prioridade</span>
-                                <div class="font-weight-bold small">{{ $solverConfig['priority_weight'] ?? '-' }}</div>
-                            </div>
-                            <div class="col-md-3 col-6 mb-2">
                                 <span class="text-muted small">Estimativa histórica</span>
                                 <div class="font-weight-bold small">{{ $solverConfig['historical_estimation_method'] ?? '-' }}</div>
                             </div>
