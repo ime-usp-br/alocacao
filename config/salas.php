@@ -45,7 +45,6 @@ return [
     */
 
     'use_api' => env('SALAS_USE_API', false),
-    'fallback_to_urano' => env('SALAS_FALLBACK_TO_URANO', true),
     'enable_logging' => env('SALAS_ENABLE_LOGGING', true),
     'log_requests' => env('SALAS_LOG_REQUESTS', false),
     'log_responses' => env('SALAS_LOG_RESPONSES', false),
