@@ -26,7 +26,7 @@ class ProcessLegacyRoomDistribution implements ShouldQueue, ShouldBeUnique
     public int $schoolTermId;
     public array $roomIds;
 
-    public int $timeout = 1800;
+        public int $timeout = 780;
     public int $tries = 1;
     public int $uniqueFor = 3600;
 
@@ -39,6 +39,7 @@ class ProcessLegacyRoomDistribution implements ShouldQueue, ShouldBeUnique
     {
         $this->schoolTermId = $schoolTermId;
         $this->roomIds = $roomIds;
+        $this->onQueue('long');
     }
 
     public function uniqueId(): string

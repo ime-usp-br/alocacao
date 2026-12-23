@@ -44,7 +44,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
      */
     private ?array $skuldResolution = null;
 
-    public int $timeout = 780;
+        public int $timeout = 780;
     public int $tries = 1;
     public int $uniqueFor = 3600;
 
@@ -60,6 +60,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
         $this->roomIds = $roomIds;
         $this->solverConfig = $solverConfig;
         $this->useSkuldPrediction = $useSkuldPrediction;
+        $this->onQueue('long');
     }
 
     public function uniqueId(): string

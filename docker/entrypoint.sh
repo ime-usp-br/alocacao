@@ -32,8 +32,8 @@ case "$APP_ENV" in
 esac
 
 case "$CONTAINER_ROLE" in
-    web|worker) ;;
-    *) fatal "CONTAINER_ROLE invalido: '$CONTAINER_ROLE' (use web ou worker)" ;;
+    web|worker|worker-long) ;;
+    *) fatal "CONTAINER_ROLE invalido: '$CONTAINER_ROLE' (use web, worker ou worker-long)" ;;
 esac
 
 case "$WEB_PORT" in
@@ -75,8 +75,13 @@ log "Aguardando banco externo..."
 bash /var/www/scripts/wait-for-db.sh
 
 if [ "$CONTAINER_ROLE" = "worker" ]; then
-    log "Iniciando queue worker (sem migrations, sem seeders)."
-    exec php artisan queue:work --tries=3 --sleep=3 --timeout=900 --max-time=3600
+    log "Iniciando queue worker default (sem migrations, sem seeders)."
+    exec php artisan queue:work --queue=default --tries=3 --sleep=3 --timeout=900 --max-time=3600
+fi
+
+if [ "$CONTAINER_ROLE" = "worker-long" ]; then
+    log "Iniciando queue worker long (sem migrations, sem seeders)."
+    exec php artisan queue:work --queue=long --tries=3 --sleep=3 --timeout=900 --max-time=3600
 fi
 
 # -----------------------------------------------------------------------------

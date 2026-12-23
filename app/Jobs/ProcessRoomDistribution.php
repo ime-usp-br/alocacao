@@ -33,7 +33,7 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
     public bool $useSkuldPrediction;
     public string $dispatchUuid;
 
-    public int $timeout = 300;
+        public int $timeout = 300;
     public int $tries = 3;
     public int $uniqueFor = 3600;
 
@@ -48,6 +48,7 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
         $this->syncEnrollment = $syncEnrollment;
         $this->useSkuldPrediction = $useSkuldPrediction;
         $this->dispatchUuid = $dispatchUuid ?: (string) Str::uuid();
+        $this->onQueue('long');
     }
 
     /**

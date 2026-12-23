@@ -209,6 +209,24 @@ services:
       app:
         condition: service_healthy
 
+  worker-long:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: ${APP_IMAGE:-alocacao-app:latest}
+    restart: unless-stopped
+    init: true
+    working_dir: /var/www
+    stop_grace_period: 120s
+    environment:
+      <<: *app-environment
+      CONTAINER_ROLE: worker-long
+    volumes:
+      - storage:/var/www/storage
+    depends_on:
+      app:
+        condition: service_healthy
+
 networks:
   web:
     external: true
