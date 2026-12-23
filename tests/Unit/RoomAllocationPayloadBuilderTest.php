@@ -329,6 +329,7 @@ class RoomAllocationPayloadBuilderTest extends TestCase
         $this->assertArrayHasKey('split_class_penalty', $payload['config']);
         $this->assertArrayHasKey('split_cohort_penalty', $payload['config']);
         $this->assertArrayHasKey('unassigned_penalty', $payload['config']);
+        $this->assertArrayNotHasKey('priority_weight', $payload['config']);
 
         $this->assertTrue($payload['config']['strict_capacity']);
         $this->assertFalse($payload['config']['block_b_restriction_for_pos']);
@@ -1309,5 +1310,55 @@ class RoomAllocationPayloadBuilderTest extends TestCase
         $this->assertFalse($payload['config']['strict_capacity']);
         $this->assertEquals(999.0, $payload['config']['undergrad_in_block_a_penalty']);
         $this->assertEquals('none', $payload['config']['historical_estimation_method']);
+    }
+
+    /** @test */
+    public function it_discards_priority_weight_from_overrides_and_extra_config_keys()
+    {
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+
+        SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+        ]);
+
+        $builder = new RoomAllocationPayloadBuilder();
+        $payload = $builder->build($term, [$room->id], [
+            'priority_weight' => 0.75,
+            'campo_extra_desconhecido' => 'ignorado',
+            'waste_penalty' => 4.5,
+            'strict_capacity' => false,
+        ]);
+
+        $this->assertArrayNotHasKey('priority_weight', $payload['config']);
+        $this->assertArrayNotHasKey('campo_extra_desconhecido', $payload['config']);
+        $this->assertSame(
+            [],
+            array_values(array_diff(array_keys($payload['config']), RoomAllocationPayloadBuilder::schemaConfigKeys()))
+        );
+        $this->assertArrayHasKey('waste_penalty', $payload['config']);
+        $this->assertEquals(4.5, $payload['config']['waste_penalty']);
+        $this->assertFalse($payload['config']['strict_capacity']);
+    }
+
+    /** @test */
+    public function it_keeps_meta_version_1_1_0()
+    {
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+
+        SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+        ]);
+
+        $builder = new RoomAllocationPayloadBuilder();
+        $payload = $builder->build($term, [$room->id]);
+
+        $this->assertSame('1.1.0', RoomAllocationPayloadBuilder::schemaVersion());
+        $this->assertSame('1.1.0', $payload['meta']['version']);
+        $this->assertSame(
+            [],
+            array_values(array_diff(array_keys($payload['config']), RoomAllocationPayloadBuilder::schemaConfigKeys()))
+        );
     }
 }

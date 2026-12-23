@@ -9,6 +9,7 @@ use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -285,5 +286,71 @@ class ComparisonReportControllerTest extends TestCase
         $this->assertEquals(150.0, $scatter['legacy'][0]['y']);
         $this->assertCount(1, $scatter['solver']);
         $this->assertEquals(110.0, $scatter['solver'][0]['y']);
+    }
+
+    /** @test */
+    public function show_opens_legacy_report_with_priority_weight_without_mutating_it()
+    {
+        $term = SchoolTerm::factory()->create();
+
+        $baseState = AllocationState::create([
+            'school_term_id' => $term->id,
+            'name' => 'Base Legada',
+            'allocations' => [],
+            'solver_log_id' => null,
+        ]);
+
+        $legacySolverConfig = [
+            'priority_weight' => 0.85,
+            'strict_capacity' => false,
+            'waste_penalty' => 3.5,
+            'historical_estimation_method' => 'none',
+        ];
+
+        $report = ComparisonReport::create([
+            'school_term_id' => $term->id,
+            'base_allocation_state_id' => $baseState->id,
+            'status' => 'completed',
+            'solver_config' => $legacySolverConfig,
+            'legacy_metrics' => [
+                'allocation_rate' => 80.0,
+                'comfort_zone_rate' => 40.0,
+                'avg_waste_per_class' => 12.5,
+                'avg_claustrophobia_per_class' => 5.0,
+                'block_adherence_rate' => 90.0,
+                'solve_time_seconds' => 30.0,
+            ],
+            'solver_metrics' => [
+                'allocation_rate' => 95.0,
+                'comfort_zone_rate' => 85.0,
+                'avg_waste_per_class' => 2.5,
+                'avg_claustrophobia_per_class' => 1.0,
+                'block_adherence_rate' => 98.0,
+                'solve_time_seconds' => 10.0,
+            ],
+            'legacy_raw_allocations' => [],
+            'solver_raw_allocations' => [],
+        ]);
+
+        Http::fake();
+
+        $response = $this->actingAsAdmin()->get("/comparison-reports/{$report->id}");
+
+        $response->assertOk();
+        $response->assertDontSee('Peso de prioridade');
+        $response->assertDontSee('priority_weight');
+
+        $solverConfig = $response->viewData('solverConfig');
+        $this->assertIsArray($solverConfig);
+        $this->assertArrayNotHasKey('priority_weight', $solverConfig);
+        $this->assertFalse($solverConfig['strict_capacity']);
+        $this->assertEquals(3.5, $solverConfig['waste_penalty']);
+        $this->assertSame('none', $solverConfig['historical_estimation_method']);
+
+        $fresh = $report->fresh();
+        $this->assertSame($legacySolverConfig, $fresh->solver_config);
+        $this->assertEquals(0.85, $fresh->solver_config['priority_weight']);
+
+        Http::assertNothingSent();
     }
 }
