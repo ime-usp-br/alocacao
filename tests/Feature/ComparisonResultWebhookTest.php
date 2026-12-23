@@ -144,6 +144,12 @@ class ComparisonResultWebhookTest extends TestCase
     public function result_webhook_marks_report_failed_on_infeasible_status(): void
     {
         $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()
+            ->withSchoolTerm($term)
+            ->withoutRoom()
+            ->create(['estmtr' => 100, 'tiptur' => 'Pós Graduação']);
+
         $report = $this->createReport($term);
         $this->seedComparisonState($report, 'job-infeasible');
 
@@ -152,20 +158,31 @@ class ComparisonResultWebhookTest extends TestCase
         $response = $this->withWebhookToken()->postJson('/api/webhooks/comparison-result', [
             'job_id' => 'job-infeasible',
             'status' => 'infeasible',
-            'allocations' => [],
+            'allocations' => [
+                ['group_id' => $class->id, 'room_id' => $room->id],
+            ],
         ]);
 
         $response->assertOk();
         $response->assertJson(['message' => 'Comparison marked as failed']);
 
-        $this->assertEquals('failed', $report->fresh()->status);
-        $this->assertNull($report->fresh()->solver_metrics);
+        $report->refresh();
+        $this->assertEquals('failed', $report->status);
+        $this->assertNull($report->solver_metrics);
+        $this->assertNull($report->solver_raw_allocations);
+        $this->assertNull($class->fresh()->room_id);
     }
 
     /** @test */
     public function result_webhook_marks_report_failed_on_error_status(): void
     {
         $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()
+            ->withSchoolTerm($term)
+            ->withoutRoom()
+            ->create(['estmtr' => 100, 'tiptur' => 'Pós Graduação']);
+
         $report = $this->createReport($term);
         $this->seedComparisonState($report, 'job-error');
 
@@ -174,12 +191,59 @@ class ComparisonResultWebhookTest extends TestCase
         $response = $this->withWebhookToken()->postJson('/api/webhooks/comparison-result', [
             'job_id' => 'job-error',
             'status' => 'error',
+            'allocations' => [
+                ['group_id' => $class->id, 'room_id' => $room->id],
+            ],
         ]);
 
         $response->assertOk();
         $response->assertJson(['message' => 'Comparison marked as failed']);
 
-        $this->assertEquals('failed', $report->fresh()->status);
+        $report->refresh();
+        $this->assertEquals('failed', $report->status);
+        $this->assertNull($report->solver_metrics);
+        $this->assertNull($report->solver_raw_allocations);
+        $this->assertNull($class->fresh()->room_id);
+    }
+
+    /** @test */
+    public function result_webhook_marks_report_partial_on_stopped_status(): void
+    {
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create(['nome' => 'A120', 'assentos' => 120]);
+        $class = SchoolClass::factory()
+            ->withSchoolTerm($term)
+            ->withoutRoom()
+            ->create(['estmtr' => 100, 'tiptur' => 'Pós Graduação']);
+
+        $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-stopped');
+
+        Cache::put("comparison:job:job-stopped", $report->id, now()->addHours(4));
+
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/comparison-result', [
+            'job_id' => 'job-stopped',
+            'status' => 'stopped',
+            'allocations' => [
+                ['group_id' => $class->id, 'room_id' => $room->id],
+            ],
+            'unassigned_groups' => [],
+            'solve_time_seconds' => 2.5,
+        ]);
+
+        $response->assertOk();
+        $response->assertJson(['message' => 'Comparison report partially evaluated']);
+
+        $report->refresh();
+        $this->assertEquals('partial', $report->status);
+        $this->assertNotEquals('completed', $report->status);
+        $this->assertNotNull($report->solver_metrics);
+        $this->assertEquals(100.0, $report->solver_metrics['allocation_rate']);
+        $this->assertEquals(2.5, $report->solver_metrics['solve_time_seconds']);
+        $this->assertNotNull($report->solver_raw_allocations);
+        $this->assertEquals($room->id, $report->solver_raw_allocations[$class->id]);
+
+        $this->assertNull($class->fresh()->room_id);
     }
 
     /** @test */

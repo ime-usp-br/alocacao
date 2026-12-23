@@ -458,6 +458,11 @@ class AllocationWebhookTest extends TestCase
     public function result_webhook_handles_error_status()
     {
         $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
 
         $this->seedState($term, 'job-err');
         Cache::put("allocation:{$term->id}", [
@@ -468,14 +473,187 @@ class AllocationWebhookTest extends TestCase
         $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
             'job_id' => 'job-err',
             'status' => 'error',
-            'allocations' => [],
+            'allocations' => [
+                ['group_id' => $class->id, 'room_id' => $room->id],
+            ],
         ]);
 
         $response->assertOk();
         $response->assertJson(['message' => 'Error recorded']);
+        $this->assertNotEquals('Results applied', $response->json('message'));
+
+        $this->assertNull($class->fresh()->room_id);
 
         $cached = Cache::get("allocation:{$term->id}");
         $this->assertEquals('error', $cached['status']);
+        $this->assertNotEquals('completed', $cached['status']);
+
+        $state = SolverJobState::findByJobId('job-err');
+        $this->assertEquals('error', $state->status);
+        $this->assertNotNull($state->finished_at);
+    }
+
+    /** @test */
+    public function result_webhook_handles_infeasible_status_without_applying_allocations()
+    {
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $manualRoom = Room::factory()->create();
+
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
+        $manualClass = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => $manualRoom->id,
+        ]);
+
+        $this->seedState($term, 'job-infeasible');
+        Cache::put("allocation:{$term->id}", [
+            'job_id' => 'job-infeasible',
+            'status' => 'solving',
+        ], now()->addHour());
+
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
+            'job_id' => 'job-infeasible',
+            'status' => 'infeasible',
+            'allocations' => [
+                ['group_id' => $class->id, 'room_id' => $room->id],
+                ['group_id' => $manualClass->id, 'room_id' => $room->id],
+            ],
+            'unassigned_groups' => [$manualClass->id],
+        ]);
+
+        $response->assertOk();
+        $response->assertJson(['message' => 'Error recorded']);
+        $this->assertNotEquals('Results applied', $response->json('message'));
+
+        $this->assertNull($class->fresh()->room_id);
+        $this->assertDatabaseHas('school_classes', [
+            'id' => $manualClass->id,
+            'room_id' => $manualRoom->id,
+        ]);
+
+        $cached = Cache::get("allocation:{$term->id}");
+        $this->assertEquals('error', $cached['status']);
+        $this->assertEquals('error', SolverJobState::findByJobId('job-infeasible')->status);
+    }
+
+    /** @test */
+    public function result_webhook_applies_partial_allocations_on_stopped_status()
+    {
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+
+        $classA = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
+        $classB = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
+
+        \App\Models\SolverLog::create([
+            'school_term_id' => $term->id,
+            'job_id' => 'job-stopped',
+            'payload' => [
+                'groups' => [
+                    ['id' => $classA->id],
+                    ['id' => $classB->id],
+                ],
+                'rooms' => [
+                    ['id' => $room->id, 'available_for_auto' => true],
+                ],
+            ],
+            'status' => 'solving',
+            'dispatched_at' => now(),
+        ]);
+
+        $this->seedState($term, 'job-stopped');
+        Cache::put("allocation:{$term->id}", [
+            'job_id' => 'job-stopped',
+            'status' => 'solving',
+        ], now()->addHour());
+
+        $payload = [
+            'job_id' => 'job-stopped',
+            'status' => 'stopped',
+            'allocations' => [
+                ['group_id' => $classA->id, 'room_id' => $room->id],
+            ],
+            'unassigned_groups' => [$classB->id],
+            'metrics' => ['elapsed' => 1.5],
+        ];
+
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', $payload);
+
+        $response->assertOk();
+        $response->assertJson(['message' => 'Partial results applied']);
+
+        $this->assertDatabaseHas('school_classes', [
+            'id' => $classA->id,
+            'room_id' => $room->id,
+        ]);
+        $this->assertDatabaseHas('school_classes', [
+            'id' => $classB->id,
+            'room_id' => null,
+        ]);
+
+        $cached = Cache::get("allocation:{$term->id}");
+        $this->assertEquals('partial', $cached['status']);
+        $this->assertTrue($cached['partial']);
+        $this->assertNotNull($cached['finished_at']);
+        $this->assertStringContainsString('parcial', $cached['message']);
+        $this->assertStringContainsString('interrompida', $cached['message']);
+        $this->assertNotEquals('completed', $cached['status']);
+
+        $state = SolverJobState::findByJobId('job-stopped');
+        $this->assertEquals('partial', $state->status);
+        $this->assertNotNull($state->finished_at);
+
+        $log = \App\Models\SolverLog::where('job_id', 'job-stopped')->first();
+        $this->assertEquals('stopped', $log->status);
+        $this->assertTrue($log->response['partial']);
+        $this->assertEquals($payload['allocations'], $log->response['allocations']);
+        $this->assertEquals(['elapsed' => 1.5], $log->response['metrics']);
+    }
+
+    /** @test */
+    public function result_webhook_rejects_solve_error_response_without_applying_allocations()
+    {
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
+
+        $this->seedState($term, 'job-solve-error');
+        Cache::put("allocation:{$term->id}", [
+            'job_id' => 'job-solve-error',
+            'status' => 'solving',
+        ], now()->addHour());
+
+        $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
+            'job_id' => 'job-solve-error',
+            'error_code' => 'SOLVER_ERROR',
+            'error_message' => 'infeasible model',
+            'allocations' => [
+                ['group_id' => $class->id, 'room_id' => $room->id],
+            ],
+        ]);
+
+        $response->assertStatus(422);
+        $response->assertJson(['message' => 'Invalid solver result']);
+
+        $this->assertNull($class->fresh()->room_id);
+
+        $cached = Cache::get("allocation:{$term->id}");
+        $this->assertEquals('error', $cached['status']);
+        $this->assertNotEquals('completed', $cached['status']);
+        $this->assertEquals('error', SolverJobState::findByJobId('job-solve-error')->status);
     }
 
     /** @test */

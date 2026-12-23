@@ -575,6 +575,169 @@ class RoomControllerTest extends TestCase
         $this->assertTokenNotInLogs($token, $logged);
     }
 
+    /** @test */
+    public function fallback_distribution_treats_425_as_processing(): void
+    {
+        $token = 'configured-fallback-webhook-token';
+        config([
+            'alocacao.solver.url' => 'http://solver.test',
+            'alocacao.solver.api_token' => $token,
+        ]);
+
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
+
+        \App\Models\SolverLog::create([
+            'school_term_id' => $term->id,
+            'job_id' => 'room-ctrl-fallback-425',
+            'payload' => [],
+            'status' => 'solving',
+            'dispatched_at' => now(),
+        ]);
+
+        SolverJobState::create([
+            'job_id' => 'room-ctrl-fallback-425',
+            'idempotency_key' => 'distribution:' . $term->id . ':room-ctrl-fallback-425',
+            'job_type' => 'distribution',
+            'school_term_id' => $term->id,
+            'status' => 'solving',
+            'progress' => 0,
+            'started_at' => now(),
+        ]);
+        Cache::put("allocation:{$term->id}", [
+            'job_id' => 'room-ctrl-fallback-425',
+            'status' => 'solving',
+        ], now()->addHour());
+
+        Http::fake([
+            'http://solver.test/api/v1/jobs/room-ctrl-fallback-425/result' => Http::response([
+                'detail' => 'Job still processing',
+            ], 425),
+        ]);
+
+        $this->actingAsOperator();
+
+        $response = $this->post('/rooms/distribution/fallback');
+
+        $response->assertRedirect();
+        $response->assertSessionHas('alert-warning', 'O solver ainda está processando este job. Tente novamente em instantes.');
+
+        Http::assertSent(function ($request) use ($token) {
+            return $request->url() === 'http://solver.test/api/v1/jobs/room-ctrl-fallback-425/result'
+                && $request->method() === 'GET'
+                && $request->hasHeader('X-Webhook-Token', $token)
+                && $request->hasHeader('Accept', 'application/json');
+        });
+
+        $this->assertNull($class->fresh()->room_id);
+        $this->assertEquals('solving', SolverJobState::findByJobId('room-ctrl-fallback-425')->status);
+        $this->assertEquals('solving', Cache::get("allocation:{$term->id}")['status']);
+        $this->assertEquals('solving', \App\Models\SolverLog::where('job_id', 'room-ctrl-fallback-425')->first()->status);
+    }
+
+    /** @test */
+    public function fallback_distribution_does_not_apply_error_payload(): void
+    {
+        $token = 'configured-fallback-webhook-token';
+        config([
+            'alocacao.solver.url' => 'http://solver.test',
+            'alocacao.solver.api_token' => $token,
+        ]);
+
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+        ]);
+
+        $flavors = [
+            'error' => [
+                'status' => 'error',
+                'allocations' => [
+                    ['group_id' => $class->id, 'room_id' => $room->id],
+                ],
+            ],
+            'infeasible' => [
+                'status' => 'infeasible',
+                'allocations' => [
+                    ['group_id' => $class->id, 'room_id' => $room->id],
+                ],
+            ],
+            'solve-error' => [
+                'error' => 'solver crashed',
+                'allocations' => [
+                    ['group_id' => $class->id, 'room_id' => $room->id],
+                ],
+            ],
+        ];
+
+        $stubs = [];
+        foreach ($flavors as $flavor => $payload) {
+            $jobId = "room-ctrl-fallback-{$flavor}";
+            $stubs["http://solver.test/api/v1/jobs/{$jobId}/result"] = Http::response(
+                array_merge(['job_id' => $jobId], $payload),
+                200
+            );
+        }
+        Http::fake($stubs);
+
+        $this->actingAsOperator();
+
+        foreach ($flavors as $flavor => $payload) {
+            $jobId = "room-ctrl-fallback-{$flavor}";
+
+            \App\Models\SolverLog::create([
+                'school_term_id' => $term->id,
+                'job_id' => $jobId,
+                'payload' => [],
+                'status' => 'solving',
+                'dispatched_at' => now(),
+            ]);
+
+            SolverJobState::create([
+                'job_id' => $jobId,
+                'idempotency_key' => 'distribution:' . $term->id . ':' . $jobId,
+                'job_type' => 'distribution',
+                'school_term_id' => $term->id,
+                'status' => 'solving',
+                'progress' => 0,
+                'started_at' => now(),
+            ]);
+            Cache::put("allocation:{$term->id}", [
+                'job_id' => $jobId,
+                'status' => 'solving',
+            ], now()->addHour());
+
+            $response = $this->post('/rooms/distribution/fallback');
+
+            $response->assertRedirect();
+            $response->assertSessionHas('alert-danger');
+
+            $this->assertNull($class->fresh()->room_id);
+            $this->assertEquals('error', SolverJobState::findByJobId($jobId)->status);
+            $this->assertEquals('error', Cache::get("allocation:{$term->id}")['status']);
+            $this->assertEquals('error', \App\Models\SolverLog::where('job_id', $jobId)->first()->status);
+        }
+
+        Http::assertSentCount(count($flavors));
+        Http::assertSent(function ($request) use ($token) {
+            return $request->method() === 'GET'
+                && $request->hasHeader('X-Webhook-Token', $token)
+                && $request->hasHeader('Accept', 'application/json');
+        });
+
+        $blocked = $this->post('/rooms/distribution/fallback');
+        $blocked->assertRedirect();
+        $blocked->assertSessionHas('alert-info', 'A distribuição já foi finalizada.');
+        Http::assertSentCount(count($flavors));
+        $this->assertNull($class->fresh()->room_id);
+    }
+
     private function assertTokenNotExposed(string $token, $response): void
     {
         $this->assertStringNotContainsString($token, (string) $response->getContent());
