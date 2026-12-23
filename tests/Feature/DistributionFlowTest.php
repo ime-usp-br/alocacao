@@ -11,6 +11,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -776,5 +777,166 @@ class DistributionFlowTest extends TestCase
         $cached = Cache::get("allocation:{$term->id}");
         $this->assertEquals(1, $cached['unassigned_count']);
         $this->assertEquals(0, $cached['manual_count']);
+    }
+
+    /** @test */
+    public function operator_can_dispatch_distribution_with_skuld_prediction()
+    {
+        config([
+            'alocacao.skuld.url' => 'http://skuld.test',
+            'alocacao.skuld.api_version' => 'v1',
+            'alocacao.skuld.api_key_query' => 'flow-skuld-key',
+        ]);
+
+        $term = SchoolTerm::factory()->create([
+            'year' => 2040,
+            'period' => '1° Semestre',
+        ]);
+        $room = Room::factory()->create();
+
+        $present = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'coddis' => 'MAC0110',
+            'codtur' => '2040101',
+            'estmtr' => 25,
+            'room_id' => null,
+            'externa' => false,
+        ]);
+        $absent = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'coddis' => 'MAT0456',
+            'codtur' => '2040102',
+            'estmtr' => 41,
+            'room_id' => null,
+            'externa' => false,
+        ]);
+        $schedule = ClassSchedule::factory()->seg()->morning()->create();
+        $present->classschedules()->attach($schedule);
+        $absent->classschedules()->attach($schedule);
+
+        Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
+            'http://solver.test/api/v1/solve' => Http::response([
+                'job_id' => 'skuld-prod-flow',
+            ], 202),
+            'http://skuld.test/api/v1/predict*' => Http::response([
+                'predicoes' => [
+                    [
+                        'coddis' => 'MAC0110',
+                        'codtur' => '2040101',
+                        'capacidade_sugerida' => 91,
+                        'estmtr' => 7,
+                    ],
+                ],
+                'total_turmas' => 1,
+            ], 200),
+        ]);
+
+        $response = $this->actingAsOperator()
+            ->patch('/rooms/distributes', [
+                'rooms_id' => [$room->id],
+                'use_skuld_prediction' => 1,
+                'solver_config' => [
+                    'historical_estimation_method' => 'average_plus_stddev',
+                ],
+            ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHas('alert-info');
+
+        $cached = Cache::get("allocation:{$term->id}");
+        $this->assertNotNull($cached);
+        $this->assertEquals('skuld-prod-flow', $cached['job_id']);
+
+        $solverLog = \App\Models\SolverLog::where('job_id', 'skuld-prod-flow')->first();
+        $this->assertNotNull($solverLog);
+        $this->assertSame('none', $solverLog->payload['config']['historical_estimation_method']);
+
+        $groups = collect($solverLog->payload['groups'])->keyBy(fn ($group) => $group['coddis'] . '|' . $group['codtur']);
+        $this->assertSame(91, $groups['MAC0110|2040101']['demand']);
+        $this->assertSame(41, $groups['MAT0456|2040102']['demand']);
+        $this->assertFalse($groups['MAT0456|2040102']['historical_adjustment_applied']);
+
+        $this->assertDatabaseHas('school_classes', ['id' => $present->id, 'estmtr' => 25]);
+        $this->assertDatabaseHas('school_classes', ['id' => $absent->id, 'estmtr' => 41]);
+
+        Http::assertSent(function ($request) {
+            return strpos($request->url(), 'http://skuld.test/api/v1/predict') === 0
+                && $request->hasHeader('X-Skuld-Api-Key', 'flow-skuld-key')
+                && $request->hasHeader('Accept', 'application/json');
+        });
+    }
+
+    /** @test */
+    public function skuld_failure_preserves_local_fallback_in_distribution_flow()
+    {
+        Log::spy();
+
+        config([
+            'alocacao.skuld.url' => 'http://skuld.test',
+            'alocacao.skuld.api_version' => 'v1',
+            'alocacao.skuld.api_key_query' => 'flow-skuld-key',
+        ]);
+
+        $term = SchoolTerm::factory()->create([
+            'year' => 2040,
+            'period' => '1° Semestre',
+        ]);
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'coddis' => 'MAC0110',
+            'codtur' => '2040101',
+            'estmtr' => 27,
+            'room_id' => null,
+            'externa' => false,
+        ]);
+        $schedule = ClassSchedule::factory()->seg()->morning()->create();
+        $class->classschedules()->attach($schedule);
+
+        Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
+            'http://solver.test/api/v1/solve' => Http::response([
+                'job_id' => 'skuld-fallback-flow',
+            ], 202),
+            'http://skuld.test/api/v1/predict*' => Http::response('upstream error', 500),
+        ]);
+
+        $response = $this->actingAsOperator()
+            ->patch('/rooms/distributes', [
+                'rooms_id' => [$room->id],
+                'use_skuld_prediction' => 1,
+                'solver_config' => [
+                    'historical_estimation_method' => 'average_plus_stddev',
+                ],
+            ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHas('alert-info');
+
+        $cached = Cache::get("allocation:{$term->id}");
+        $this->assertNotNull($cached);
+        $this->assertEquals('skuld-fallback-flow', $cached['job_id']);
+
+        $solverLog = \App\Models\SolverLog::where('job_id', 'skuld-fallback-flow')->first();
+        $this->assertNotNull($solverLog);
+        $this->assertSame('average_plus_stddev', $solverLog->payload['config']['historical_estimation_method']);
+
+        $group = collect($solverLog->payload['groups'])->firstWhere('id', $class->id);
+        $this->assertNotNull($group);
+        $this->assertSame(27, $group['demand']);
+        $this->assertFalse($group['historical_adjustment_applied']);
+
+        $this->assertDatabaseHas('school_classes', ['id' => $class->id, 'estmtr' => 27]);
+
+        Log::shouldHaveReceived('warning')
+            ->withArgs(function ($message, $context) {
+                return $message === 'ProcessRoomDistribution: skuld fallback local'
+                    && ($context['skuld_state'] ?? null) === 'falha'
+                    && ($context['skuld_status'] ?? null) === 500
+                    && ($context['skuld_reason'] ?? null) === 'HTTP 500'
+                    && strpos(json_encode($context), 'flow-skuld-key') === false;
+            })
+            ->once();
     }
 }
