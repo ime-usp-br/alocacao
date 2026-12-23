@@ -15,9 +15,16 @@ class RoomFactory extends Factory
     protected $model = Room::class;
 
     /**
+     * Deterministic sequence shared by every state so names never collide.
+     *
      * @var int
      */
     private static $sequence = 0;
+
+    private static function nextSequence(): int
+    {
+        return ++self::$sequence;
+    }
 
     /**
      * Define the model's default state.
@@ -26,17 +33,11 @@ class RoomFactory extends Factory
      */
     public function definition()
     {
-        $sequence = ++self::$sequence;
-        $patterns = [
-            'A' . (2000 + $sequence),
-            'B' . (2000 + $sequence),
-            'Auditório ' . $sequence,
-            'Sala ' . (2000 + $sequence),
-        ];
+        $sequence = self::nextSequence();
 
         return [
-            'nome' => $patterns[$sequence % count($patterns)],
-            'assentos' => $this->faker->numberBetween(20, 100),
+            'nome' => 'Sala ' . (2000 + $sequence),
+            'assentos' => 20 + ($sequence % 81),
         ];
     }
 
@@ -49,7 +50,7 @@ class RoomFactory extends Factory
     {
         return $this->state(function (array $attributes) {
             return [
-                'nome' => 'A' . (2000 + ++self::$sequence),
+                'nome' => 'A' . (2000 + self::nextSequence()),
             ];
         });
     }
@@ -63,7 +64,7 @@ class RoomFactory extends Factory
     {
         return $this->state(function (array $attributes) {
             return [
-                'nome' => 'B' . (2000 + ++self::$sequence),
+                'nome' => 'B' . (2000 + self::nextSequence()),
             ];
         });
     }
@@ -76,23 +77,11 @@ class RoomFactory extends Factory
     public function auditorium()
     {
         return $this->state(function (array $attributes) {
-            $names = [
-                'Auditório Jacy Monteiro',
-                'Auditório Antonio Gilioli',
-                'Auditório Imre Simon',
-                'Auditório do CCSL',
-                'Auditório do InovaUSP'
-            ];
-
-            $sequence = ++self::$sequence;
-            $name = $names[$sequence % count($names)];
-            if ($sequence > count($names)) {
-                $name .= ' ' . $sequence;
-            }
+            $sequence = self::nextSequence();
 
             return [
-                'nome' => $name,
-                'assentos' => $this->faker->numberBetween(100, 300),
+                'nome' => 'Auditório ' . (2000 + $sequence),
+                'assentos' => 100 + ($sequence % 201),
             ];
         });
     }
@@ -106,7 +95,7 @@ class RoomFactory extends Factory
     {
         return $this->state(function (array $attributes) {
             return [
-                'assentos' => $this->faker->numberBetween(10, 30),
+                'assentos' => 10 + (self::$sequence % 21),
             ];
         });
     }
@@ -120,7 +109,7 @@ class RoomFactory extends Factory
     {
         return $this->state(function (array $attributes) {
             return [
-                'assentos' => $this->faker->numberBetween(50, 150),
+                'assentos' => 50 + (self::$sequence % 101),
             ];
         });
     }
