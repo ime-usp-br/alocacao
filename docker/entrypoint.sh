@@ -43,6 +43,20 @@ if [ "$WEB_PORT" -lt 1024 ]; then
     fatal "WEB_PORT deve ser >= 1024 (o container roda como usuario nao-root)."
 fi
 
+# Guarda de seguranca centralizada: fora de dev, defaults inseguros sao recusados
+# antes de iniciar web ou worker.
+if [ "$APP_ENV" != "dev" ]; then
+    if is_true "${APP_DEBUG:-false}"; then
+        fatal "APP_DEBUG=true somente e permitido em APP_ENV=dev (ambiente atual: ${APP_ENV})."
+    fi
+    if is_true "${RUN_SEEDERS:-false}"; then
+        fatal "RUN_SEEDERS=true somente e permitido em APP_ENV=dev (ambiente atual: ${APP_ENV})."
+    fi
+    if ! is_true "${SESSION_SECURE_COOKIE:-false}"; then
+        fatal "SESSION_SECURE_COOKIE deve ser true fora de APP_ENV=dev (ambiente atual: ${APP_ENV})."
+    fi
+fi
+
 log "APP_ENV=${APP_ENV} CONTAINER_ROLE=${CONTAINER_ROLE}"
 
 # Diretorios persistentes/volateis que a aplicacao precisa escrever.
@@ -78,9 +92,6 @@ else
 fi
 
 if is_true "${RUN_SEEDERS:-false}"; then
-    if [ "$APP_ENV" != "dev" ]; then
-        fatal "RUN_SEEDERS=true somente e permitido em APP_ENV=dev (ambiente atual: ${APP_ENV})."
-    fi
     log "Executando seeders (RUN_SEEDERS=true, APP_ENV=dev)."
     php artisan db:seed --force
 else
