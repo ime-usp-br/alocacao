@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\ClassSchedule;
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use App\Models\Room;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -25,10 +26,24 @@ class AllocationWebhookTest extends TestCase
         return $this->withHeader('X-Webhook-Token', 'webhook-secret');
     }
 
+    private function seedState(SchoolTerm $term, string $jobId, string $status = 'solving', int $progress = 0): SolverJobState
+    {
+        return SolverJobState::create([
+            'job_id' => $jobId,
+            'idempotency_key' => 'distribution:' . $term->id . ':' . $jobId,
+            'job_type' => 'distribution',
+            'school_term_id' => $term->id,
+            'status' => $status,
+            'progress' => $progress,
+            'started_at' => now(),
+        ]);
+    }
+
     /** @test */
     public function progress_webhook_updates_cache()
     {
         $term = SchoolTerm::factory()->create();
+        $this->seedState($term, 'job-123', 'solving', 0);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-123',
             'status' => 'solving',
@@ -76,6 +91,7 @@ class AllocationWebhookTest extends TestCase
     public function progress_webhook_ignores_stale_lower_progress()
     {
         $term = SchoolTerm::factory()->create();
+        $this->seedState($term, 'job-123', 'solving', 70);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-123',
             'status' => 'solving',
@@ -99,6 +115,8 @@ class AllocationWebhookTest extends TestCase
     public function progress_webhook_ignores_obsolete_jobs()
     {
         $term = SchoolTerm::factory()->create();
+        $this->seedState($term, 'old-job', 'completed', 100);
+        $this->seedState($term, 'new-job', 'solving', 50);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'new-job',
             'status' => 'solving',
@@ -124,6 +142,7 @@ class AllocationWebhookTest extends TestCase
     public function progress_webhook_ignores_progress_after_terminal_status()
     {
         $term = SchoolTerm::factory()->create();
+        $this->seedState($term, 'job-123', 'completed', 100);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-123',
             'status' => 'completed',
@@ -146,6 +165,7 @@ class AllocationWebhookTest extends TestCase
     public function progress_webhook_ignores_progress_for_cancelled_jobs()
     {
         $term = SchoolTerm::factory()->create();
+        $this->seedState($term, 'job-cancel', 'cancelled', 50);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-cancel',
             'status' => 'cancelled',
@@ -185,6 +205,7 @@ class AllocationWebhookTest extends TestCase
             'progress' => 99,
         ], now()->addHour());
 
+        $this->seedState($term, 'job-456', 'solving', 99);
         $response = $this->withWebhookToken()->postJson('/api/webhooks/allocation-result', [
             'job_id' => 'job-456',
             'status' => 'optimal',
@@ -228,6 +249,7 @@ class AllocationWebhookTest extends TestCase
             'room_id' => null,
         ]);
 
+        $this->seedState($term, 'job-789');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-789',
             'status' => 'solving',
@@ -266,6 +288,7 @@ class AllocationWebhookTest extends TestCase
             'room_id' => $manualRoom->id,
         ]);
 
+        $this->seedState($term, 'job-manual-outside');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-manual-outside',
             'status' => 'solving',
@@ -292,6 +315,8 @@ class AllocationWebhookTest extends TestCase
     {
         $term = SchoolTerm::factory()->create();
 
+        $this->seedState($term, 'old-job', 'completed', 100);
+        $this->seedState($term, 'new-job', 'solving');
         // Old index still points to this term, but the active cache was overwritten
         Cache::put("allocation:job:old-job", $term->id, now()->addHour());
         Cache::put("allocation:{$term->id}", [
@@ -319,6 +344,7 @@ class AllocationWebhookTest extends TestCase
             'room_id' => null,
         ]);
 
+        $this->seedState($term, 'cancel-job', 'cancelled', 100);
         Cache::put("allocation:job:cancel-job", $term->id, now()->addHour());
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'cancel-job',
@@ -367,6 +393,7 @@ class AllocationWebhookTest extends TestCase
             'dispatched_at' => now(),
         ]);
 
+        $this->seedState($term, 'job-sugg');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-sugg',
             'status' => 'solving',
@@ -396,6 +423,7 @@ class AllocationWebhookTest extends TestCase
     {
         $term = SchoolTerm::factory()->create();
 
+        $this->seedState($term, 'job-err');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-err',
             'status' => 'solving',
@@ -424,6 +452,7 @@ class AllocationWebhookTest extends TestCase
             'room_id' => null,
         ]);
 
+        $this->seedState($term, 'job-idem');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'job-idem',
             'status' => 'solving',

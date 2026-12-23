@@ -7,10 +7,13 @@ use App\Models\ClassSchedule;
 use App\Models\Room;
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use App\Models\SolverLog;
+use App\Services\SchoolClassAllocationWriter;
 use App\Services\SolverResultService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class AllocationResultWebhookController extends Controller
@@ -42,27 +45,66 @@ class AllocationResultWebhookController extends Controller
         $payload = $request->all();
         $jobId = $validated['job_id'];
 
-        $schoolTermId = $this->findSchoolTermIdByJobId($jobId);
+        $state = SolverJobState::findByJobId($jobId);
 
-        if ($schoolTermId === null) {
-            Log::warning('AllocationResultWebhook: received result for unknown job_id', [
-                'job_id' => $jobId,
-            ]);
+        if ($state !== null) {
+            $hasOtherActive = SolverJobState::query()
+                ->nonTerminal()
+                ->where('school_term_id', $state->school_term_id)
+                ->where('id', '!=', $state->id)
+                ->exists();
 
-            return response()->json(['message' => 'Job not found'], 404);
-        }
+            if ($state->isTerminal()) {
+                $message = $state->status === 'cancelled'
+                    ? 'Ignored. Job was cancelled.'
+                    : ($hasOtherActive ? 'Ignored. Obsolete job.' : 'Ignored. Job already finished.');
 
-        $cacheKey = "allocation:{$schoolTermId}";
-        $activeJob = Cache::get($cacheKey);
+                Log::info('AllocationResultWebhook: ignoring result for terminal job', [
+                    'job_id' => $jobId,
+                    'school_term_id' => $state->school_term_id,
+                    'status' => $state->status,
+                ]);
 
-        // Idempotency / zombie guard
-        if (! $activeJob || ($activeJob['job_id'] ?? null) !== $jobId) {
-            Log::warning('AllocationResultWebhook: ignoring obsolete job result', [
-                'job_id' => $jobId,
-                'school_term_id' => $schoolTermId,
-            ]);
+                return response()->json(['message' => $message], 200);
+            }
 
-            return response()->json(['message' => 'Ignored. Obsolete job.'], 200);
+            if ($hasOtherActive) {
+                Log::warning('AllocationResultWebhook: ignoring obsolete job result', [
+                    'job_id' => $jobId,
+                    'school_term_id' => $state->school_term_id,
+                ]);
+
+                return response()->json(['message' => 'Ignored. Obsolete job.'], 200);
+            }
+
+            $schoolTermId = (int) $state->school_term_id;
+            $activeStatus = $state->status;
+            $cacheKey = "allocation:{$schoolTermId}";
+            $activeJob = Cache::get($cacheKey);
+        } else {
+            $schoolTermId = $this->findSchoolTermIdByJobId($jobId);
+
+            if ($schoolTermId === null) {
+                Log::warning('AllocationResultWebhook: received result for unknown job_id', [
+                    'job_id' => $jobId,
+                ]);
+
+                return response()->json(['message' => 'Job not found'], 404);
+            }
+
+            $cacheKey = "allocation:{$schoolTermId}";
+            $activeJob = Cache::get($cacheKey);
+
+            if (! is_array($activeJob) || ($activeJob['job_id'] ?? null) !== $jobId) {
+                Log::warning('AllocationResultWebhook: ignoring obsolete job result', [
+                    'job_id' => $jobId,
+                    'school_term_id' => $schoolTermId,
+                ]);
+
+                return response()->json(['message' => 'Ignored. Obsolete job.'], 200);
+            }
+
+            $activeStatus = $activeJob['status'] ?? null;
         }
 
         try {
@@ -70,8 +112,8 @@ class AllocationResultWebhookController extends Controller
                 'mode' => 'production',
                 'school_term_id' => $schoolTermId,
                 'active_job_id' => $jobId,
-                'active_status' => $activeJob['status'] ?? null,
-                'apply' => true,
+                'active_status' => $activeStatus,
+                'apply' => false,
             ]);
         } catch (\Exception $e) {
             Log::error('AllocationResultWebhook: failed to apply results atomically', [
@@ -80,11 +122,8 @@ class AllocationResultWebhookController extends Controller
                 'error' => $e->getMessage(),
             ]);
 
-            $activeJob['status'] = 'error';
-            $activeJob['progress'] = 100;
-            $activeJob['message'] = 'Falha ao aplicar resultados no banco';
-            $activeJob['finished_at'] = now()->toIso8601String();
-            Cache::put($cacheKey, $activeJob, now()->addHours(4));
+            $this->markStateTerminal($state, 'error', 'Falha ao aplicar resultados no banco');
+            $this->persistErrorCache($cacheKey, $activeJob, $jobId, 'Falha ao aplicar resultados no banco');
 
             return response()->json(['message' => 'Failed to apply results'], 500);
         }
@@ -110,17 +149,26 @@ class AllocationResultWebhookController extends Controller
         }
 
         if ($result['outcome'] === 'failed') {
-            $activeJob['status'] = 'error';
-            $activeJob['progress'] = 100;
-            $activeJob['message'] = 'Erro no solver';
-            $activeJob['finished_at'] = now()->toIso8601String();
-            Cache::put($cacheKey, $activeJob, now()->addHours(4));
+            DB::transaction(function () use ($state, $jobId, $payload) {
+                if ($state !== null) {
+                    SolverJobState::whereKey($state->id)
+                        ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                        ->update([
+                            'status' => 'error',
+                            'progress' => 100,
+                            'message' => 'Erro no solver',
+                            'finished_at' => now(),
+                        ]);
+                }
 
-            SolverLog::where('job_id', $jobId)->update([
-                'response' => $payload,
-                'status' => 'error',
-                'responded_at' => now(),
-            ]);
+                SolverLog::where('job_id', $jobId)->update([
+                    'response' => $payload,
+                    'status' => 'error',
+                    'responded_at' => now(),
+                ]);
+            });
+
+            $this->persistErrorCache($cacheKey, $activeJob, $jobId, 'Erro no solver');
 
             Log::error('AllocationResultWebhook: solver reported failure', [
                 'job_id' => $jobId,
@@ -136,12 +184,74 @@ class AllocationResultWebhookController extends Controller
             return response()->json(['message' => 'Error recorded'], 200);
         }
 
-        $autoCount = $result['auto_count'];
-        $manualCount = $result['manual_count'];
-        $unassignedCount = $result['unassigned_count'];
+        $isPartial = $result['outcome'] === 'partial';
+        $solverStatus = $result['solver_status'];
         $suggestions = $result['suggestions'];
 
-        // Store ideas (real split-class hints) for manual review
+        try {
+            $transactionResult = DB::transaction(function () use ($state, $jobId, $schoolTermId, $payload, $result, $isPartial, $solverStatus) {
+                $counts = SchoolClassAllocationWriter::apply(
+                    $result['assignments'],
+                    $result['unassigned_groups']
+                );
+
+                $terminalMessage = $isPartial
+                    ? 'Distribuição parcial/interrompida: o solver parou antes de concluir.'
+                    : ($this->buildComparisonMessage($jobId, $schoolTermId) ?? 'Distribuição concluída');
+
+                if ($state !== null) {
+                    SolverJobState::whereKey($state->id)
+                        ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                        ->update([
+                            'status' => $isPartial ? 'partial' : 'completed',
+                            'progress' => 100,
+                            'message' => $terminalMessage,
+                            'finished_at' => now(),
+                        ]);
+                }
+
+                if ($isPartial) {
+                    SolverLog::where('job_id', $jobId)->update([
+                        'response' => array_merge($payload, ['partial' => true]),
+                        'status' => 'stopped',
+                        'allocations_count' => $counts['auto'],
+                        'unassigned_count' => $counts['unassigned'],
+                        'responded_at' => now(),
+                    ]);
+                } else {
+                    SolverLog::where('job_id', $jobId)->update([
+                        'response' => $payload,
+                        'status' => $solverStatus,
+                        'allocations_count' => $counts['auto'],
+                        'unassigned_count' => $counts['unassigned'],
+                        'responded_at' => now(),
+                    ]);
+                }
+
+                return [
+                    'counts' => $counts,
+                    'message' => $terminalMessage,
+                ];
+            });
+        } catch (\Throwable $e) {
+            Log::error('AllocationResultWebhook: failed to apply results atomically', [
+                'job_id' => $jobId,
+                'school_term_id' => $schoolTermId,
+                'error' => $e->getMessage(),
+            ]);
+
+            $this->markStateTerminal($state, 'error', 'Falha ao aplicar resultados no banco');
+            $this->persistErrorCache($cacheKey, $activeJob, $jobId, 'Falha ao aplicar resultados no banco');
+
+            return response()->json(['message' => 'Failed to apply results'], 500);
+        }
+
+        $counts = $transactionResult['counts'];
+        $terminalMessage = $transactionResult['message'];
+        $autoCount = $counts['auto'];
+        $manualCount = $counts['manual'];
+        $unassignedCount = $counts['unassigned'];
+
         if (! empty($suggestions)) {
             Cache::put(
                 "allocation_suggestions:{$schoolTermId}",
@@ -153,24 +263,20 @@ class AllocationResultWebhookController extends Controller
             );
         }
 
-        if ($result['outcome'] === 'partial') {
+        if (! is_array($activeJob)) {
+            $activeJob = ['job_id' => $jobId, 'status' => 'solving'];
+        }
+
+        if ($isPartial) {
             $activeJob['status'] = 'partial';
             $activeJob['partial'] = true;
             $activeJob['progress'] = 100;
-            $activeJob['message'] = 'Distribuição parcial/interrompida: o solver parou antes de concluir.';
+            $activeJob['message'] = $terminalMessage;
             $activeJob['finished_at'] = now()->toIso8601String();
             $activeJob['assignments_count'] = $autoCount;
             $activeJob['unassigned_count'] = $unassignedCount;
             $activeJob['manual_count'] = $manualCount;
             Cache::put($cacheKey, $activeJob, now()->addHours(4));
-
-            SolverLog::where('job_id', $jobId)->update([
-                'response' => array_merge($payload, ['partial' => true]),
-                'status' => 'stopped',
-                'allocations_count' => $autoCount,
-                'unassigned_count' => $unassignedCount,
-                'responded_at' => now(),
-            ]);
 
             Log::info('AllocationResultWebhook: partial results applied', [
                 'job_id' => $jobId,
@@ -183,25 +289,15 @@ class AllocationResultWebhookController extends Controller
             return response()->json(['message' => 'Partial results applied'], 200);
         }
 
-        $comparisonMessage = $this->buildComparisonMessage($jobId, $schoolTermId);
-
         $activeJob['status'] = 'completed';
         $activeJob['progress'] = 100;
-        $activeJob['message'] = $comparisonMessage ?? 'Distribuição concluída';
+        $activeJob['message'] = $terminalMessage;
         $activeJob['finished_at'] = now()->toIso8601String();
         $activeJob['assignments_count'] = $autoCount;
         $activeJob['unassigned_count'] = $unassignedCount;
         $activeJob['manual_count'] = $manualCount;
         unset($activeJob['partial']);
         Cache::put($cacheKey, $activeJob, now()->addHours(4));
-
-        SolverLog::where('job_id', $jobId)->update([
-            'response' => $payload,
-            'status' => $result['solver_status'],
-            'allocations_count' => $autoCount,
-            'unassigned_count' => $unassignedCount,
-            'responded_at' => now(),
-        ]);
 
         Log::info('AllocationResultWebhook: results applied successfully', [
             'job_id' => $jobId,
@@ -212,6 +308,37 @@ class AllocationResultWebhookController extends Controller
         ]);
 
         return response()->json(['message' => 'Results applied'], 200);
+    }
+
+    private function markStateTerminal(?SolverJobState $state, string $status, string $message): void
+    {
+        if ($state === null) {
+            return;
+        }
+
+        DB::transaction(function () use ($state, $status, $message) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => $status,
+                    'progress' => 100,
+                    'message' => $message,
+                    'finished_at' => now(),
+                ]);
+        });
+    }
+
+    private function persistErrorCache(string $cacheKey, $activeJob, string $jobId, string $message): void
+    {
+        if (! is_array($activeJob)) {
+            $activeJob = ['job_id' => $jobId, 'status' => 'solving'];
+        }
+
+        $activeJob['status'] = 'error';
+        $activeJob['progress'] = 100;
+        $activeJob['message'] = $message;
+        $activeJob['finished_at'] = now()->toIso8601String();
+        Cache::put($cacheKey, $activeJob, now()->addHours(4));
     }
 
     /**

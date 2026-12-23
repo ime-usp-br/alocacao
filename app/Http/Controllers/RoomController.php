@@ -31,11 +31,15 @@ use App\Models\Priority;
 use App\Models\SchoolClass;
 use App\Models\CourseInformation;
 use App\Models\Fusion;
+use App\Models\SolverJobState;
 use App\Models\SolverLog;
+use App\Services\JobExecutionGuard;
 use App\Services\ReservationApiService;
 use App\Services\AllocationStateService;
+use App\Services\SchoolClassAllocationWriter;
 use App\Services\SolverResultService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 
 
 class RoomController extends Controller
@@ -386,9 +390,22 @@ class RoomController extends Controller
         $validated = $request->validated();
         $schoolterm = SchoolTerm::getLatest();
 
-        // Prevent double-dispatch for the same school term
-        $existing = Cache::get("allocation:{$schoolterm->id}");
-        if ($existing && !in_array($existing['status'] ?? '', ['completed', 'error', 'timeout', 'cancelled'])) {
+        // Prevent double-dispatch for the same school term using the durable
+        // execution guard (production and comparison are mutually exclusive).
+        $cutoff = now()->subSeconds(JobExecutionGuard::ORPHAN_TIMEOUT_SECONDS);
+        $hasActiveState = SolverJobState::query()
+            ->nonTerminal()
+            ->where('school_term_id', $schoolterm->id)
+            ->whereIn('job_type', JobExecutionGuard::MUTUALLY_EXCLUSIVE_JOB_TYPES)
+            ->where(function ($query) use ($cutoff) {
+                $query->where('started_at', '>=', $cutoff)
+                    ->orWhere(function ($query) use ($cutoff) {
+                        $query->whereNull('started_at')->where('created_at', '>=', $cutoff);
+                    });
+            })
+            ->exists();
+
+        if ($hasActiveState) {
             Session::put("alert-warning", "Já existe uma distribuição em andamento para este semestre.");
             return back();
         }
@@ -458,7 +475,8 @@ class RoomController extends Controller
             $validated['rooms_id'],
             $validated['solver_config'] ?? [],
             (bool) ($validated['sync_enrollment'] ?? false),
-            (bool) ($validated['use_skuld_prediction'] ?? false)
+            (bool) ($validated['use_skuld_prediction'] ?? false),
+            (string) Str::uuid()
         );
 
         Session::put("alert-info", "A distribuição de salas foi iniciada. Aguarde a conclusão no botão abaixo.");
@@ -478,64 +496,93 @@ class RoomController extends Controller
             return back();
         }
 
+        $state = SolverJobState::query()
+            ->nonTerminal()
+            ->where('school_term_id', $schoolterm->id)
+            ->where('job_type', 'distribution')
+            ->orderByDesc('id')
+            ->first();
+
         $cached = Cache::get("allocation:{$schoolterm->id}");
 
-        if (! $cached || empty($cached['job_id'])) {
-            Session::put("alert-warning", "Não há distribuição em andamento para cancelar.");
-            return back();
-        }
+        if ($state !== null) {
+            $jobId = $state->job_id;
+        } else {
+            if (! $cached || empty($cached['job_id'])) {
+                Session::put("alert-warning", "Não há distribuição em andamento para cancelar.");
+                return back();
+            }
 
-        if (in_array($cached['status'], ['completed', 'error', 'timeout', 'cancelled'])) {
-            Session::put("alert-info", "A distribuição já foi finalizada.");
-            return back();
-        }
+            if (in_array($cached['status'] ?? null, ['completed', 'error', 'timeout', 'cancelled'], true)) {
+                Session::put("alert-info", "A distribuição já foi finalizada.");
+                return back();
+            }
 
-        if (($cached['mode'] ?? null) === 'legacy') {
-            Session::put("alert-warning", "A distribuição legada não pode ser cancelada manualmente. Aguarde a conclusão do job na fila.");
-            return back();
+            if (($cached['mode'] ?? null) === 'legacy') {
+                Session::put("alert-warning", "A distribuição legada não pode ser cancelada manualmente. Aguarde a conclusão do job na fila.");
+                return back();
+            }
+
+            $jobId = $cached['job_id'];
         }
 
         $solverUrl = rtrim(config('alocacao.solver.url'), '/');
         $apiToken = config('alocacao.solver.api_token');
-        $jobId = $cached['job_id'];
 
-        // Best-effort: try to notify the solver to stop. Regardless of the
-        // outcome, mark the job as cancelled locally so the UI does not hang
-        // waiting for partial results that may never arrive (e.g. when the
-        // solver worker was already killed by OOM or a crash).
         $solverNotified = false;
-        try {
-            $http = Http::withHeaders([
-                    'X-Webhook-Token' => $apiToken,
-                    'Accept' => 'application/json',
-                ])
-                ->timeout(30);
+        if (! empty($jobId)) {
+            try {
+                $http = Http::withHeaders([
+                        'X-Webhook-Token' => $apiToken,
+                        'Accept' => 'application/json',
+                    ])
+                    ->timeout(30);
 
-            if (! config('alocacao.solver.verify_ssl', true)) {
-                $http = $http->withoutVerifying();
+                if (! config('alocacao.solver.verify_ssl', true)) {
+                    $http = $http->withoutVerifying();
+                }
+
+                $response = $http->post("{$solverUrl}/api/v1/jobs/{$jobId}/stop");
+                $solverNotified = $response->successful();
+            } catch (\Exception $e) {
+                Log::error('RoomController@stopDistribution: failed to contact solver', [
+                    'job_id' => $jobId,
+                    'error' => $e->getMessage(),
+                ]);
             }
-
-            $response = $http->post("{$solverUrl}/api/v1/jobs/{$jobId}/stop");
-            $solverNotified = $response->successful();
-        } catch (\Exception $e) {
-            Log::error('RoomController@stopDistribution: failed to contact solver', [
-                'job_id' => $jobId,
-                'error' => $e->getMessage(),
-            ]);
         }
 
-        $cached['status'] = 'cancelled';
-        $cached['progress'] = 100;
-        $cached['message'] = $solverNotified
+        $message = $solverNotified
             ? 'Distribuição cancelada. O solver foi notificado.'
             : 'Distribuição cancelada. Não foi possível notificar o solver (o worker pode ter sido finalizado).';
-        $cached['finished_at'] = now()->toIso8601String();
-        Cache::put("allocation:{$schoolterm->id}", $cached, now()->addHours(4));
 
-        SolverLog::where('job_id', $jobId)->update([
-            'status' => 'cancelled',
-            'responded_at' => now(),
-        ]);
+        DB::transaction(function () use ($state, $schoolterm, $jobId, $message) {
+            if ($state !== null) {
+                SolverJobState::whereKey($state->id)
+                    ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                    ->update([
+                        'status' => 'cancelled',
+                        'progress' => 100,
+                        'message' => $message,
+                        'finished_at' => now(),
+                    ]);
+            }
+
+            if (! empty($jobId)) {
+                SolverLog::where('job_id', $jobId)->update([
+                    'status' => 'cancelled',
+                    'responded_at' => now(),
+                ]);
+            }
+        });
+
+        if (is_array($cached)) {
+            $cached['status'] = 'cancelled';
+            $cached['progress'] = 100;
+            $cached['message'] = $message;
+            $cached['finished_at'] = now()->toIso8601String();
+            Cache::put("allocation:{$schoolterm->id}", $cached, now()->addHours(4));
+        }
 
         Session::put("alert-info", $solverNotified
             ? "Distribuição cancelada com sucesso."
@@ -557,31 +604,62 @@ class RoomController extends Controller
             return back();
         }
 
-        $cached = Cache::get("allocation:{$schoolterm->id}");
+        $state = SolverJobState::query()
+            ->where('school_term_id', $schoolterm->id)
+            ->where('job_type', 'distribution')
+            ->orderByDesc('id')
+            ->first();
 
-        if (! $cached || empty($cached['job_id'])) {
-            Session::put("alert-warning", "Não há distribuição para resgatar.");
-            return back();
-        }
+        if ($state !== null) {
+            if ($state->isTerminal()) {
+                Session::put(
+                    "alert-info",
+                    $state->status === 'completed'
+                        ? "A distribuição já foi concluída."
+                        : "A distribuição já foi finalizada."
+                );
 
-        if (SolverResultService::isTerminalStatus($cached['status'] ?? null)) {
-            Session::put(
-                "alert-info",
-                ($cached['status'] ?? null) === 'completed'
-                    ? "A distribuição já foi concluída."
-                    : "A distribuição já foi finalizada."
-            );
-            return back();
-        }
+                return back();
+            }
 
-        if (($cached['mode'] ?? null) === 'legacy') {
-            Session::put("alert-warning", "O resgate manual é exclusivo do solver. Para a distribuição legada, aguarde o job na fila.");
-            return back();
+            $jobId = $state->job_id;
+
+            if (empty($jobId)) {
+                Session::put("alert-warning", "Não há distribuição para resgatar.");
+                return back();
+            }
+
+            $cached = Cache::get("allocation:{$schoolterm->id}");
+            $activeStatus = $state->status;
+        } else {
+            $cached = Cache::get("allocation:{$schoolterm->id}");
+
+            if (! $cached || empty($cached['job_id'])) {
+                Session::put("alert-warning", "Não há distribuição para resgatar.");
+                return back();
+            }
+
+            if (SolverResultService::isTerminalStatus($cached['status'] ?? null)) {
+                Session::put(
+                    "alert-info",
+                    ($cached['status'] ?? null) === 'completed'
+                        ? "A distribuição já foi concluída."
+                        : "A distribuição já foi finalizada."
+                );
+                return back();
+            }
+
+            if (($cached['mode'] ?? null) === 'legacy') {
+                Session::put("alert-warning", "O resgate manual é exclusivo do solver. Para a distribuição legada, aguarde o job na fila.");
+                return back();
+            }
+
+            $jobId = $cached['job_id'];
+            $activeStatus = $cached['status'] ?? null;
         }
 
         $solverUrl = rtrim(config('alocacao.solver.url'), '/');
         $apiToken = config('alocacao.solver.api_token');
-        $jobId = $cached['job_id'];
 
         try {
             $http = Http::withHeaders([
@@ -617,8 +695,8 @@ class RoomController extends Controller
                 'mode' => 'rescue',
                 'school_term_id' => $schoolterm->id,
                 'active_job_id' => $jobId,
-                'active_status' => $cached['status'] ?? null,
-                'apply' => true,
+                'active_status' => $activeStatus,
+                'apply' => false,
             ]);
 
             if ($result['outcome'] === 'ignored') {
@@ -637,17 +715,32 @@ class RoomController extends Controller
             }
 
             if ($result['outcome'] === 'failed') {
-                $cached['status'] = 'error';
-                $cached['progress'] = 100;
-                $cached['message'] = 'Erro no solver';
-                $cached['finished_at'] = now()->toIso8601String();
-                Cache::put("allocation:{$schoolterm->id}", $cached, now()->addHours(4));
+                DB::transaction(function () use ($state, $jobId, $data) {
+                    if ($state !== null) {
+                        SolverJobState::whereKey($state->id)
+                            ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                            ->update([
+                                'status' => 'error',
+                                'progress' => 100,
+                                'message' => 'Erro no solver',
+                                'finished_at' => now(),
+                            ]);
+                    }
 
-                SolverLog::where('job_id', $jobId)->update([
-                    'response' => $data,
-                    'status' => 'error',
-                    'responded_at' => now(),
-                ]);
+                    SolverLog::where('job_id', $jobId)->update([
+                        'response' => $data,
+                        'status' => 'error',
+                        'responded_at' => now(),
+                    ]);
+                });
+
+                $failedCache = is_array($cached) ? $cached : ['job_id' => $jobId];
+                $failedCache['job_id'] = $jobId;
+                $failedCache['status'] = 'error';
+                $failedCache['progress'] = 100;
+                $failedCache['message'] = 'Erro no solver';
+                $failedCache['finished_at'] = now()->toIso8601String();
+                Cache::put("allocation:{$schoolterm->id}", $failedCache, now()->addHours(4));
 
                 Log::error('RoomController@fallbackDistribution: solver reported failure', [
                     'job_id' => $jobId,
@@ -660,35 +753,71 @@ class RoomController extends Controller
                 return back();
             }
 
-            $autoCount = $result['auto_count'];
-            $manualCount = $result['manual_count'];
-            $unassignedCount = $result['unassigned_count'];
+            $isPartial = $result['outcome'] === 'partial';
+
+            $transactionResult = DB::transaction(function () use ($state, $jobId, $data, $result, $isPartial, $schoolterm) {
+                $counts = SchoolClassAllocationWriter::apply(
+                    $result['assignments'],
+                    $result['unassigned_groups']
+                );
+
+                $message = $isPartial
+                    ? 'Distribuição parcial/interrompida (via resgate): o solver parou antes de concluir.'
+                    : 'Distribuição concluída (via resgate)';
+
+                if ($state !== null) {
+                    SolverJobState::whereKey($state->id)
+                        ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                        ->update([
+                            'status' => $isPartial ? 'partial' : 'completed',
+                            'progress' => 100,
+                            'message' => $message,
+                            'finished_at' => now(),
+                        ]);
+                }
+
+                if ($isPartial) {
+                    SolverLog::where('job_id', $jobId)->update([
+                        'response' => array_merge($data, ['partial' => true]),
+                        'status' => 'stopped',
+                        'allocations_count' => $counts['auto'],
+                        'unassigned_count' => $counts['unassigned'],
+                        'responded_at' => now(),
+                    ]);
+                } else {
+                    SolverLog::where('job_id', $jobId)->update([
+                        'response' => $data,
+                        'status' => $result['solver_status'],
+                        'allocations_count' => $counts['auto'],
+                        'unassigned_count' => $counts['unassigned'],
+                        'responded_at' => now(),
+                    ]);
+                }
+
+                return ['counts' => $counts, 'message' => $message];
+            });
+
+            $autoCount = $transactionResult['counts']['auto'];
+            $manualCount = $transactionResult['counts']['manual'];
+            $unassignedCount = $transactionResult['counts']['unassigned'];
 
             $suggestions = $result['suggestions'];
             if (! empty($suggestions)) {
                 Cache::put("allocation_suggestions:{$schoolterm->id}", $suggestions, now()->addDays(7));
             }
 
-            if ($result['outcome'] === 'partial') {
+            if ($isPartial) {
                 Cache::put("allocation:{$schoolterm->id}", [
                     'job_id' => $jobId,
                     'status' => 'partial',
                     'partial' => true,
                     'progress' => 100,
-                    'message' => 'Distribuição parcial/interrompida (via resgate): o solver parou antes de concluir.',
+                    'message' => $transactionResult['message'],
                     'finished_at' => now()->toIso8601String(),
                     'assignments_count' => $autoCount,
                     'unassigned_count' => $unassignedCount,
                     'manual_count' => $manualCount,
                 ], now()->addHours(4));
-
-                SolverLog::where('job_id', $jobId)->update([
-                    'response' => array_merge($data, ['partial' => true]),
-                    'status' => 'stopped',
-                    'allocations_count' => $autoCount,
-                    'unassigned_count' => $unassignedCount,
-                    'responded_at' => now(),
-                ]);
 
                 Session::put("alert-warning", "Resultado parcial resgatado: o solver foi interrompido antes da conclusão.");
                 return back();
@@ -698,20 +827,12 @@ class RoomController extends Controller
                 'job_id' => $jobId,
                 'status' => 'completed',
                 'progress' => 100,
-                'message' => 'Distribuição concluída (via resgate)',
+                'message' => $transactionResult['message'],
                 'finished_at' => now()->toIso8601String(),
                 'assignments_count' => $autoCount,
                 'unassigned_count' => $unassignedCount,
                 'manual_count' => $manualCount,
             ], now()->addHours(4));
-
-            SolverLog::where('job_id', $jobId)->update([
-                'response' => $data,
-                'status' => $result['solver_status'],
-                'allocations_count' => $autoCount,
-                'unassigned_count' => $unassignedCount,
-                'responded_at' => now(),
-            ]);
 
             Session::put("alert-info", "Resultado resgatado e aplicado com sucesso.");
         } catch (\Exception $e) {

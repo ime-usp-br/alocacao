@@ -4,7 +4,9 @@ namespace App\Jobs;
 
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use App\Models\SolverLog;
+use App\Services\JobExecutionGuard;
 use App\Services\RoomAllocationPayloadBuilder;
 use App\Services\AllocationStateService;
 use App\Services\SkuldPredictionService;
@@ -16,7 +18,9 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
 {
@@ -27,6 +31,7 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
     public array $solverConfig;
     public bool $syncEnrollment;
     public bool $useSkuldPrediction;
+    public string $dispatchUuid;
 
     public int $timeout = 300;
     public int $tries = 3;
@@ -35,13 +40,14 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
     /**
      * Create a new job instance.
      */
-    public function __construct(int $schoolTermId, array $roomIds, array $solverConfig = [], bool $syncEnrollment = false, bool $useSkuldPrediction = false)
+    public function __construct(int $schoolTermId, array $roomIds, array $solverConfig = [], bool $syncEnrollment = false, bool $useSkuldPrediction = false, ?string $dispatchUuid = null)
     {
         $this->schoolTermId = $schoolTermId;
         $this->roomIds = $roomIds;
         $this->solverConfig = $solverConfig;
         $this->syncEnrollment = $syncEnrollment;
         $this->useSkuldPrediction = $useSkuldPrediction;
+        $this->dispatchUuid = $dispatchUuid ?: (string) Str::uuid();
     }
 
     /**
@@ -52,12 +58,35 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
         return 'room-distribution-' . $this->schoolTermId;
     }
 
+    public function idempotencyKey(): string
+    {
+        return 'distribution:' . $this->schoolTermId . ':' . $this->dispatchUuid;
+    }
+
     /**
      * Execute the job.
      */
     public function handle(): void
     {
         $term = SchoolTerm::findOrFail($this->schoolTermId);
+
+        $state = JobExecutionGuard::reserve(
+            'distribution',
+            $this->schoolTermId,
+            $this->idempotencyKey(),
+            null,
+            'Aguardando envio ao solver'
+        );
+
+        if (! $state->wasRecentlyCreated) {
+            Log::info('ProcessRoomDistribution: idempotent dispatch already registered', [
+                'school_term_id' => $this->schoolTermId,
+                'state_id' => $state->id,
+                'status' => $state->status,
+            ]);
+
+            return;
+        }
 
         if ($this->syncEnrollment) {
             Log::info('ProcessRoomDistribution: syncing enrollment from Replicado', [
@@ -106,14 +135,21 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
         $payload['meta']['webhook_url'] = $webhookUrl;
         $payload['meta']['progress_webhook_url'] = $progressWebhookUrl;
 
-        // Envia o payload raiz para o Python
-        $response = $http->post("{$solverUrl}/api/v1/solve", $payload);
+        // Envia o payload raiz para o Python. A reserva duravel ja foi
+        // confirmada em transacao curta antes desta chamada de rede.
+        try {
+            $response = $http->post("{$solverUrl}/api/v1/solve", $payload);
+        } catch (\Throwable $e) {
+            $this->markStateError($state->id, 'Falha de comunicacao com o solver');
+            throw $e;
+        }
 
         if (! $response->successful()) {
             Log::error('ProcessRoomDistribution: solver returned error', [
                 'status' => $response->status(),
                 'body' => $response->body(),
             ]);
+            $this->markStateError($state->id, 'Solver retornou HTTP ' . $response->status());
             throw new \RuntimeException('Solver returned HTTP ' . $response->status() . ': ' . $response->body());
         }
 
@@ -123,8 +159,22 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
             Log::error('ProcessRoomDistribution: solver response missing job_id', [
                 'body' => $response->json(),
             ]);
+            $this->markStateError($state->id, 'Resposta do solver sem job_id');
             throw new \RuntimeException('Solver response missing job_id');
         }
+
+        $startedAt = now();
+
+        DB::transaction(function () use ($state, $jobId, $startedAt) {
+            SolverJobState::whereKey($state->id)->update([
+                'job_id' => $jobId,
+                'status' => 'solving',
+                'progress' => 0,
+                'message' => 'Job enviado ao solver',
+                'started_at' => $startedAt,
+                'finished_at' => null,
+            ]);
+        });
 
         Cache::put(
             "allocation:{$this->schoolTermId}",
@@ -133,12 +183,12 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
                 'status' => 'solving',
                 'progress' => 0,
                 'message' => 'Job enviado ao solver',
-                'started_at' => now()->toIso8601String(),
+                'started_at' => $startedAt->toIso8601String(),
             ],
             now()->addHours(4)
         );
 
-        // Secondary index to map job_id back to school_term_id
+        // Secondary index to map job_id back to school_term_id (compatibilidade)
         Cache::put(
             "allocation:job:{$jobId}",
             $this->schoolTermId,
@@ -175,6 +225,41 @@ class ProcessRoomDistribution implements ShouldQueue, ShouldBeUnique
             'school_term_id' => $this->schoolTermId,
             'job_id' => $jobId,
         ]);
+    }
+
+    public function failed(\Throwable $exception): void
+    {
+        $state = SolverJobState::findByIdempotencyKey($this->idempotencyKey());
+
+        if ($state !== null && ! $state->isTerminal()) {
+            DB::transaction(function () use ($state) {
+                SolverJobState::whereKey($state->id)
+                    ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                    ->update([
+                        'status' => 'error',
+                        'message' => 'Execucao encerrada sem resposta do solver',
+                        'finished_at' => now(),
+                    ]);
+            });
+        }
+
+        Log::error('ProcessRoomDistribution: failed', [
+            'school_term_id' => $this->schoolTermId,
+            'error' => $exception->getMessage(),
+        ]);
+    }
+
+    private function markStateError(int $stateId, string $message): void
+    {
+        DB::transaction(function () use ($stateId, $message) {
+            SolverJobState::whereKey($stateId)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'error',
+                    'message' => $message,
+                    'finished_at' => now(),
+                ]);
+        });
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Models\Fusion;
 use App\Models\Room;
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
@@ -48,6 +49,19 @@ class ComparisonResultWebhookTest extends TestCase
         ], $overrides));
     }
 
+    private function seedComparisonState(ComparisonReport $report, string $jobId, string $status = 'solving'): SolverJobState
+    {
+        return SolverJobState::create([
+            'job_id' => $jobId,
+            'idempotency_key' => 'comparison-report:' . $report->id,
+            'job_type' => 'comparison',
+            'school_term_id' => $report->school_term_id,
+            'status' => $status,
+            'progress' => 0,
+            'started_at' => now(),
+        ]);
+    }
+
     /** @test */
     public function result_webhook_completes_report_with_solver_metrics(): void
     {
@@ -60,6 +74,7 @@ class ComparisonResultWebhookTest extends TestCase
             ->create(['estmtr' => 100, 'tiptur' => 'Pós Graduação']);
 
         $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-solver-1');
 
         Cache::put("comparison:job:job-solver-1", $report->id, now()->addHours(4));
 
@@ -107,6 +122,7 @@ class ComparisonResultWebhookTest extends TestCase
         $this->assertNull($class->fresh()->room_id);
 
         $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-no-mutate');
 
         Cache::put("comparison:job:job-no-mutate", $report->id, now()->addHours(4));
 
@@ -129,6 +145,7 @@ class ComparisonResultWebhookTest extends TestCase
     {
         $term = SchoolTerm::factory()->create();
         $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-infeasible');
 
         Cache::put("comparison:job:job-infeasible", $report->id, now()->addHours(4));
 
@@ -150,6 +167,7 @@ class ComparisonResultWebhookTest extends TestCase
     {
         $term = SchoolTerm::factory()->create();
         $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-error');
 
         Cache::put("comparison:job:job-error", $report->id, now()->addHours(4));
 
@@ -185,6 +203,7 @@ class ComparisonResultWebhookTest extends TestCase
             'solver_metrics' => ['allocation_rate' => 50.0],
         ]);
 
+        $this->seedComparisonState($report, 'job-late', 'completed');
         Cache::put("comparison:job:job-late", $report->id, now()->addHours(4));
 
         $response = $this->withWebhookToken()->postJson('/api/webhooks/comparison-result', [
@@ -236,6 +255,7 @@ class ComparisonResultWebhookTest extends TestCase
         $slave->fusion()->associate($fusion)->save();
 
         $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-fusion');
 
         Cache::put("comparison:job:job-fusion", $report->id, now()->addHours(4));
 
@@ -283,6 +303,7 @@ class ComparisonResultWebhookTest extends TestCase
             ->create(['estmtr' => 80, 'tiptur' => 'Pós Graduação']);
 
         $report = $this->createReport($term);
+        $this->seedComparisonState($report, 'job-symmetric');
 
         Cache::put("comparison:job:job-symmetric", $report->id, now()->addHours(4));
 
@@ -344,6 +365,7 @@ class ComparisonResultWebhookTest extends TestCase
             'status' => 'processing',
         ]);
 
+        $this->seedComparisonState($report, 'job-basestate');
         Cache::put("comparison:job:job-basestate", $report->id, now()->addHours(4));
 
         // O solver aloca apenas a turma automatica; a manual ja estava travada.

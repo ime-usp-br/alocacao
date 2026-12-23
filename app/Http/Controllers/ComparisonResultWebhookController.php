@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\ComparisonReport;
+use App\Models\SolverJobState;
 use App\Services\AllocationEvaluatorService;
 use App\Services\AllocationStateService;
 use App\Services\ComparisonAllocationCollector;
+use App\Services\SchoolClassAllocationWriter;
 use App\Services\SolverResultService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -54,7 +56,16 @@ class ComparisonResultWebhookController extends Controller
         $jobId = $validated['job_id'];
         $solveTimeSeconds = $validated['solve_time_seconds'] ?? null;
 
-        $reportId = $this->findComparisonReportIdByJobId($jobId);
+        $state = SolverJobState::findByJobId($jobId);
+        $reportId = null;
+
+        if ($state !== null && str_starts_with($state->idempotency_key, 'comparison-report:')) {
+            $reportId = (int) substr($state->idempotency_key, strlen('comparison-report:'));
+        }
+
+        if ($reportId === null) {
+            $reportId = $this->findComparisonReportIdByJobId($jobId);
+        }
 
         if ($reportId === null) {
             Log::warning('ComparisonResultWebhook: received result for unknown job_id', [
@@ -68,7 +79,7 @@ class ComparisonResultWebhookController extends Controller
         $report = ComparisonReport::find($reportId);
 
         if ($report === null) {
-            Log::warning('ComparisonResultWebhook: comparison report not found for cached job_id', [
+            Log::warning('ComparisonResultWebhook: comparison report not found for job_id', [
                 'job_id' => $jobId,
                 'report_id' => $reportId,
             ]);
@@ -76,14 +87,14 @@ class ComparisonResultWebhookController extends Controller
             return response()->json(['message' => 'Job not found'], 404);
         }
 
-        // Idempotency / zombie guard: apenas relatorios em 'processing'
-        // aguardam o callback do solver. Resultados tardios ou duplicados
-        // para relatorios ja finalizados sao ignorados.
-        if ($report->status !== 'processing') {
+        // Idempotency / zombie guard: estado duravel ou relatorio terminal
+        // bloqueiam callbacks tardios/duplicados sem reaplicacao.
+        if (($state !== null && $state->isTerminal()) || $report->status !== 'processing') {
             Log::info('ComparisonResultWebhook: ignoring result for already finished report', [
                 'job_id' => $jobId,
                 'report_id' => $report->id,
                 'status' => $report->status,
+                'state_status' => $state ? $state->status : null,
             ]);
 
             return response()->json(['message' => 'Ignored. Report already finished.'], 200);
@@ -93,7 +104,7 @@ class ComparisonResultWebhookController extends Controller
             'mode' => 'comparison',
             'school_term_id' => $report->school_term_id,
             'active_job_id' => $jobId,
-            'active_status' => $report->status,
+            'active_status' => $state !== null ? $state->status : $report->status,
             'apply' => false,
         ]);
 
@@ -112,7 +123,7 @@ class ComparisonResultWebhookController extends Controller
         }
 
         if ($result['outcome'] === 'failed') {
-            $report->update(['status' => 'failed']);
+            $this->finalizeFailure($report, $state);
 
             $isInvalid = in_array($result['reason'], ['invalid_status', 'solve_error_response'], true);
 
@@ -134,7 +145,7 @@ class ComparisonResultWebhookController extends Controller
         $baseState = $report->baseAllocationState;
 
         if ($baseState === null) {
-            $report->update(['status' => 'failed']);
+            $this->finalizeFailure($report, $state);
 
             Log::error('ComparisonResultWebhook: comparison report missing base allocation state', [
                 'job_id' => $jobId,
@@ -146,13 +157,13 @@ class ComparisonResultWebhookController extends Controller
 
         try {
             // Politica simetrica ao motor legado: restaura o estado base,
-            // escreve as alocacoes do solver no banco, coleta o mapa pela
-            // mesma regua (DB com precedencia de mestre de fusao) e reverte.
+            // escreve as alocacoes do solver via writer transacional no banco,
+            // coleta o mapa pela mesma regua e reverte o banco de producao.
             DB::beginTransaction();
 
             AllocationStateService::restore($baseState);
 
-            SolverResultService::applyAssignments($solverAssignments, $unassignedGroups);
+            SchoolClassAllocationWriter::apply($solverAssignments, $unassignedGroups);
 
             $collector = new ComparisonAllocationCollector();
             $rawAllocations = $collector->collectFromDatabase($report->schoolTerm);
@@ -163,7 +174,7 @@ class ComparisonResultWebhookController extends Controller
                 DB::rollBack();
             }
 
-            $report->update(['status' => 'failed']);
+            $this->finalizeFailure($report, $state);
 
             Log::error('ComparisonResultWebhook: failed to collect solver allocations from database', [
                 'job_id' => $jobId,
@@ -191,11 +202,26 @@ class ComparisonResultWebhookController extends Controller
 
             $reportStatus = $result['outcome'] === 'partial' ? 'partial' : 'completed';
 
-            $report->update([
-                'solver_metrics' => $metrics,
-                'solver_raw_allocations' => $rawAllocations,
-                'status' => $reportStatus,
-            ]);
+            DB::transaction(function () use ($report, $state, $metrics, $rawAllocations, $reportStatus) {
+                $report->update([
+                    'solver_metrics' => $metrics,
+                    'solver_raw_allocations' => $rawAllocations,
+                    'status' => $reportStatus,
+                ]);
+
+                if ($state !== null) {
+                    SolverJobState::whereKey($state->id)
+                        ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                        ->update([
+                            'status' => $reportStatus,
+                            'progress' => 100,
+                            'message' => $reportStatus === 'partial'
+                                ? 'Comparacao parcial/interrompida'
+                                : 'Comparacao concluida',
+                            'finished_at' => now(),
+                        ]);
+                }
+            });
 
             Log::info('ComparisonResultWebhook: comparison report evaluated', [
                 'job_id' => $jobId,
@@ -209,7 +235,7 @@ class ComparisonResultWebhookController extends Controller
                 'message' => $reportStatus === 'partial' ? 'Comparison report partially evaluated' : 'Comparison report completed',
             ], 200);
         } catch (\Throwable $e) {
-            $report->update(['status' => 'failed']);
+            $this->finalizeFailure($report, $state);
 
             Log::error('ComparisonResultWebhook: failed to evaluate solver result', [
                 'job_id' => $jobId,
@@ -219,6 +245,24 @@ class ComparisonResultWebhookController extends Controller
 
             return response()->json(['message' => 'Failed to evaluate solver result'], 500);
         }
+    }
+
+    private function finalizeFailure(ComparisonReport $report, ?SolverJobState $state): void
+    {
+        DB::transaction(function () use ($report, $state) {
+            $report->update(['status' => 'failed']);
+
+            if ($state !== null) {
+                SolverJobState::whereKey($state->id)
+                    ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                    ->update([
+                        'status' => 'error',
+                        'progress' => 100,
+                        'message' => 'Falha na comparacao',
+                        'finished_at' => now(),
+                    ]);
+            }
+        });
     }
 
     /**

@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\SolverJobState;
 use App\Services\SolverResultService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class AllocationProgressWebhookController extends Controller
@@ -25,10 +27,16 @@ class AllocationProgressWebhookController extends Controller
         ]);
 
         $jobId = $validated['job_id'];
-        $progress = $validated['progress'];
+        $progress = (int) $validated['progress'];
         $message = $validated['message'] ?? '';
 
-        // Find the active allocation entry by job_id
+        $state = SolverJobState::findByJobId($jobId);
+
+        if ($state !== null) {
+            return $this->handleDurableState($state, $jobId, $progress, $message);
+        }
+
+        // Compatibility path for jobs registered before durable state existed.
         $schoolTermId = $this->findSchoolTermIdByJobId($jobId);
 
         if ($schoolTermId === null) {
@@ -39,8 +47,6 @@ class AllocationProgressWebhookController extends Controller
             return response()->json(['message' => 'Job not found'], 404);
         }
 
-        // Comparison jobs: acknowledge progress without touching the
-        // production allocation cache (restored to its pre-benchmark state).
         $comparisonReportId = Cache::get("comparison:job:{$jobId}");
         if ($comparisonReportId !== null) {
             Log::info('AllocationProgressWebhook: progress for comparison job', [
@@ -59,7 +65,6 @@ class AllocationProgressWebhookController extends Controller
             return response()->json(['message' => 'Job not found'], 404);
         }
 
-        // Idempotency / zombie guard: ignore progress for obsolete jobs
         if (($existing['job_id'] ?? null) !== $jobId) {
             Log::warning('AllocationProgressWebhook: ignoring obsolete progress', [
                 'job_id' => $jobId,
@@ -69,9 +74,7 @@ class AllocationProgressWebhookController extends Controller
             return response()->json(['message' => 'Ignored. Obsolete job.'], 200);
         }
 
-        // Ignore out-of-order progress updates and terminal statuses
-        $terminalStatuses = SolverResultService::TERMINAL_STATUSES;
-        $isTerminal = in_array($existing['status'] ?? '', $terminalStatuses, true);
+        $isTerminal = SolverResultService::isTerminalStatus($existing['status'] ?? null);
         $currentProgress = $existing['progress'] ?? 0;
 
         if ($isTerminal || $progress < $currentProgress) {
@@ -93,9 +96,86 @@ class AllocationProgressWebhookController extends Controller
 
         Cache::put($cacheKey, $existing, now()->addHours(4));
 
+        return response()->json(['message' => 'Progress updated'], 200);
+    }
+
+    private function handleDurableState(SolverJobState $state, string $jobId, int $progress, string $message)
+    {
+        $hasOtherActive = SolverJobState::query()
+            ->nonTerminal()
+            ->where('school_term_id', $state->school_term_id)
+            ->where('id', '!=', $state->id)
+            ->exists();
+
+        if ($state->isTerminal()) {
+            $label = $hasOtherActive ? 'Ignored. Obsolete job.' : 'Ignored. Stale progress.';
+
+            Log::info('AllocationProgressWebhook: ignoring progress for terminal job', [
+                'job_id' => $jobId,
+                'school_term_id' => $state->school_term_id,
+                'current_status' => $state->status,
+            ]);
+
+            return response()->json(['message' => $label], 200);
+        }
+
+        if ($hasOtherActive) {
+            Log::warning('AllocationProgressWebhook: ignoring obsolete progress', [
+                'job_id' => $jobId,
+                'school_term_id' => $state->school_term_id,
+            ]);
+
+            return response()->json(['message' => 'Ignored. Obsolete job.'], 200);
+        }
+
+        if ($progress < (int) $state->progress) {
+            Log::info('AllocationProgressWebhook: ignoring stale progress', [
+                'job_id' => $jobId,
+                'school_term_id' => $state->school_term_id,
+                'received_progress' => $progress,
+                'current_progress' => (int) $state->progress,
+            ]);
+
+            return response()->json(['message' => 'Ignored. Stale progress.'], 200);
+        }
+
+        DB::transaction(function () use ($state, $progress, $message) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => $state->status === 'pending' ? 'solving' : $state->status,
+                    'progress' => $progress,
+                    'message' => $message,
+                ]);
+        });
+
+        // Comparison jobs never touch the production allocation projection.
+        if ($state->job_type === 'comparison') {
+            Log::info('AllocationProgressWebhook: progress for comparison job', [
+                'job_id' => $jobId,
+                'school_term_id' => $state->school_term_id,
+                'progress' => $progress,
+            ]);
+
+            return response()->json(['message' => 'Progress acknowledged (comparison)'], 200);
+        }
+
+        $cacheKey = "allocation:{$state->school_term_id}";
+        $existing = Cache::get($cacheKey);
+
+        if (is_array($existing)
+            && ($existing['job_id'] ?? null) === $jobId
+            && ! SolverResultService::isTerminalStatus($existing['status'] ?? null)) {
+            $existing['progress'] = $progress;
+            $existing['message'] = $message;
+            $existing['status'] = 'solving';
+            $existing['updated_at'] = now()->toIso8601String();
+            Cache::put($cacheKey, $existing, now()->addHours(4));
+        }
+
         Log::info('AllocationProgressWebhook: progress updated', [
             'job_id' => $jobId,
-            'school_term_id' => $schoolTermId,
+            'school_term_id' => $state->school_term_id,
             'progress' => $progress,
         ]);
 
@@ -103,18 +183,16 @@ class AllocationProgressWebhookController extends Controller
     }
 
     /**
-     * Find the school term ID associated with the given job ID.
+     * Find the school term ID associated with the given job ID via legacy cache.
      */
     private function findSchoolTermIdByJobId(string $jobId): ?int
     {
-        // Use secondary index first
         $schoolTermId = Cache::get("allocation:job:{$jobId}");
 
         if ($schoolTermId !== null) {
             return (int) $schoolTermId;
         }
 
-        // Comparison jobs are indexed under a separate key
         $comparisonReportId = Cache::get("comparison:job:{$jobId}");
         if ($comparisonReportId !== null) {
             $report = \App\Models\ComparisonReport::find((int) $comparisonReportId);
@@ -123,7 +201,6 @@ class AllocationProgressWebhookController extends Controller
             }
         }
 
-        // Fallback: brute-force search over likely school term IDs
         $maxId = 1000;
         for ($id = 1; $id <= $maxId; $id++) {
             $cached = Cache::get("allocation:{$id}");

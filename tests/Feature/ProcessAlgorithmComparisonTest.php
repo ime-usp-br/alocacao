@@ -10,6 +10,8 @@ use App\Models\Fusion;
 use App\Models\Room;
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
+use App\Services\JobExecutionGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -254,12 +256,23 @@ class ProcessAlgorithmComparisonTest extends TestCase
             'status' => 'processing',
         ]);
 
+        $state = SolverJobState::create([
+            'job_id' => null,
+            'idempotency_key' => 'comparison-report:' . $report->id,
+            'job_type' => 'comparison',
+            'school_term_id' => $term->id,
+            'status' => 'pending',
+            'started_at' => now(),
+        ]);
+
         $job = new ProcessAlgorithmComparison($term->id, $baseState->id, [1]);
         $job->comparisonReportId = $report->id;
 
         $job->failed(new \RuntimeException('boom'));
 
         $this->assertEquals('failed', $report->fresh()->status);
+        $this->assertEquals('error', $state->fresh()->status);
+        $this->assertNotNull($state->fresh()->finished_at);
     }
 
     /** @test */
@@ -331,6 +344,14 @@ class ProcessAlgorithmComparisonTest extends TestCase
 
         $this->assertEquals('processing', $report->status);
         $this->assertEquals($report->id, Cache::get('comparison:job:comparison-job-1'));
+
+        $state = SolverJobState::findByIdempotencyKey('comparison-report:' . $report->id);
+        $this->assertNotNull($state);
+        $this->assertEquals('comparison', $state->job_type);
+        $this->assertEquals('solving', $state->status);
+        $this->assertEquals('comparison-job-1', $state->job_id);
+        $this->assertNotNull($state->started_at);
+        $this->assertNull($state->finished_at);
     }
 
     /** @test */
@@ -358,6 +379,10 @@ class ProcessAlgorithmComparisonTest extends TestCase
         $this->assertEquals('failed', $report->status);
         // Legacy metrics ainda devem estar persistidas (nao relanca).
         $this->assertNotNull($report->legacy_metrics);
+
+        $state = SolverJobState::findByIdempotencyKey('comparison-report:' . $report->id);
+        $this->assertEquals('error', $state->status);
+        $this->assertNotNull($state->finished_at);
     }
 
     /** @test */
@@ -380,7 +405,12 @@ class ProcessAlgorithmComparisonTest extends TestCase
         $job = new ProcessAlgorithmComparison($term->id, $baseState->id, [$room->id]);
         $job->handle();
 
-        $this->assertEquals('failed', ComparisonReport::first()->status);
+        $report = ComparisonReport::first();
+        $this->assertEquals('failed', $report->status);
+
+        $state = SolverJobState::findByIdempotencyKey('comparison-report:' . $report->id);
+        $this->assertEquals('error', $state->status);
+        $this->assertNotNull($state->finished_at);
     }
 
     /** @test */
@@ -407,6 +437,10 @@ class ProcessAlgorithmComparisonTest extends TestCase
 
         $this->assertEquals('failed', $report->status);
         $this->assertNotNull($report->legacy_metrics);
+
+        $state = SolverJobState::findByIdempotencyKey('comparison-report:' . $report->id);
+        $this->assertEquals('error', $state->status);
+        $this->assertNotNull($state->finished_at);
     }
 
     /** @test */
@@ -497,6 +531,106 @@ class ProcessAlgorithmComparisonTest extends TestCase
         // Banco de producao permanece intacto (rollback).
         $this->assertNull($master->fresh()->room_id);
         $this->assertNull($slave->fresh()->room_id);
+    }
+
+    /** @test */
+    public function it_reuses_existing_comparison_state_and_does_not_repost_same_key()
+    {
+        $term = $this->latestTerm();
+        [$room, $class] = $this->allocatableClass($term);
+
+        $baseState = AllocationState::create([
+            'school_term_id' => $term->id,
+            'name' => 'Base de Benchmarking',
+            'allocations' => [$class->id => null],
+            'solver_log_id' => null,
+        ]);
+
+        $job = new class($term->id, $baseState->id, [$room->id]) extends ProcessAlgorithmComparison {
+            public function callDispatchSolver(SchoolTerm $term, ComparisonReport $report, ?array $payload): void
+            {
+                $this->dispatchSolver($term, $report, $payload);
+            }
+        };
+
+        $report = ComparisonReport::create([
+            'school_term_id' => $term->id,
+            'base_allocation_state_id' => $baseState->id,
+            'status' => 'processing',
+        ]);
+
+        SolverJobState::create([
+            'job_id' => null,
+            'idempotency_key' => 'comparison-report:' . $report->id,
+            'job_type' => 'comparison',
+            'school_term_id' => $term->id,
+            'status' => 'pending',
+            'started_at' => now(),
+        ]);
+
+        $calls = 0;
+        Http::fake([
+            'http://solver.test/api/v1/solve' => function () use (&$calls) {
+                $calls++;
+
+                return Http::response(['job_id' => 'comparison-reuse'], 202);
+            },
+        ]);
+
+        $payload = ['meta' => [], 'groups' => [], 'rooms' => []];
+        $job->callDispatchSolver($term, $report, $payload);
+        $job->callDispatchSolver($term, $report, $payload);
+
+        $this->assertSame(1, $calls);
+        $this->assertSame(1, SolverJobState::count());
+        $state = SolverJobState::findByIdempotencyKey('comparison-report:' . $report->id);
+        $this->assertEquals('solving', $state->status);
+        $this->assertEquals('comparison-reuse', $state->job_id);
+    }
+
+    /** @test */
+    public function it_creates_new_comparison_state_after_terminal_state()
+    {
+        $term = $this->latestTerm();
+        [$room, $class] = $this->allocatableClass($term);
+
+        $baseState = AllocationState::create([
+            'school_term_id' => $term->id,
+            'name' => 'Base de Benchmarking',
+            'allocations' => [$class->id => null],
+            'solver_log_id' => null,
+        ]);
+
+        $calls = 0;
+        Http::fake([
+            'http://solver.test/api/v1/solve' => function () use (&$calls) {
+                $calls++;
+
+                return Http::response(['job_id' => 'comparison-job-' . $calls], 202);
+            },
+        ]);
+
+        $first = new ProcessAlgorithmComparison($term->id, $baseState->id, [$room->id]);
+        $first->handle();
+
+        $firstReport = ComparisonReport::first();
+        $firstState = SolverJobState::findByIdempotencyKey('comparison-report:' . $firstReport->id);
+        $firstState->update(['status' => 'completed', 'progress' => 100, 'finished_at' => now()]);
+
+        $second = new ProcessAlgorithmComparison($term->id, $baseState->id, [$room->id]);
+        $second->handle();
+
+        $this->assertSame(2, $calls);
+        $this->assertSame(2, ComparisonReport::count());
+        $this->assertSame(2, SolverJobState::count());
+        $this->assertEquals('completed', $firstState->fresh()->status);
+    }
+
+    /** @test */
+    public function timeout_is_coherent_with_worker_and_retry_after()
+    {
+        $job = new ProcessAlgorithmComparison(1, 1, []);
+        $this->assertSame(780, $job->timeout);
     }
 
     private function latestTerm(): SchoolTerm

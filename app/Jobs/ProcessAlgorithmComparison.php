@@ -5,9 +5,11 @@ namespace App\Jobs;
 use App\Models\AllocationState;
 use App\Models\ComparisonReport;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use App\Services\AllocationEvaluatorService;
 use App\Services\AllocationStateService;
 use App\Services\ComparisonAllocationCollector;
+use App\Services\JobExecutionGuard;
 use App\Services\RoomAllocationPayloadBuilder;
 use App\Services\SkuldPredictionService;
 use Illuminate\Bus\Queueable;
@@ -42,7 +44,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
      */
     private ?array $skuldResolution = null;
 
-    public int $timeout = 1800;
+    public int $timeout = 780;
     public int $tries = 1;
     public int $uniqueFor = 3600;
 
@@ -77,6 +79,39 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             'status' => 'processing',
         ]);
         $this->comparisonReportId = $report->id;
+
+        try {
+            $state = JobExecutionGuard::reserve(
+                'comparison',
+                $term->id,
+                $this->comparisonIdempotencyKey($report->id),
+                null,
+                'Aguardando envio ao solver'
+            );
+        } catch (\RuntimeException $e) {
+            $report->update(['status' => 'failed']);
+
+            Log::warning('ProcessAlgorithmComparison: blocked by active execution', [
+                'comparison_report_id' => $report->id,
+                'school_term_id' => $term->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            throw $e;
+        }
+
+        if (! $state->wasRecentlyCreated) {
+            Log::info('ProcessAlgorithmComparison: idempotent dispatch already registered', [
+                'comparison_report_id' => $report->id,
+                'school_term_id' => $term->id,
+                'state_id' => $state->id,
+                'status' => $state->status,
+            ]);
+
+            if ($state->isTerminal() || $state->job_id !== null) {
+                return;
+            }
+        }
 
         // Snapshot do cache de progresso de alocacao para garantir que a
         // execucao da heuristica legada (que escreve no cache de producao)
@@ -134,6 +169,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             Cache::forget("comparison:running:{$term->id}");
 
             $report->update(['status' => 'failed']);
+            $this->markStateError($this->comparisonIdempotencyKey($report->id), 'Falha na fase legada da comparacao');
 
             throw $e;
         }
@@ -187,8 +223,43 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
      */
     protected function dispatchSolver(SchoolTerm $term, ComparisonReport $report, ?array $payload): void
     {
+        $idempotencyKey = $this->comparisonIdempotencyKey($report->id);
+        $state = SolverJobState::findByIdempotencyKey($idempotencyKey);
+
+        if ($state === null) {
+            try {
+                $state = JobExecutionGuard::reserve(
+                    'comparison',
+                    $term->id,
+                    $idempotencyKey,
+                    null,
+                    'Aguardando envio ao solver'
+                );
+            } catch (\RuntimeException $e) {
+                $report->update(['status' => 'failed']);
+
+                Log::warning('ProcessAlgorithmComparison: solver dispatch blocked by active execution', [
+                    'comparison_report_id' => $report->id,
+                    'school_term_id' => $term->id,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return;
+            }
+        } elseif ($state->isTerminal() || $state->job_id !== null) {
+            Log::info('ProcessAlgorithmComparison: skipping repeated solver dispatch for same key', [
+                'comparison_report_id' => $report->id,
+                'school_term_id' => $term->id,
+                'state_id' => $state->id,
+                'status' => $state->status,
+            ]);
+
+            return;
+        }
+
         if ($payload === null) {
             $report->update(['status' => 'failed']);
+            $this->markStateError($idempotencyKey, 'Payload do solver ausente');
             Log::error('ProcessAlgorithmComparison: solver payload missing', [
                 'comparison_report_id' => $report->id,
                 'school_term_id' => $term->id,
@@ -232,6 +303,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             $response = $http->post("{$solverUrl}/api/v1/solve", $payload);
         } catch (\Throwable $e) {
             $report->update(['status' => 'failed']);
+            $this->markStateError($idempotencyKey, 'Falha de comunicacao com o solver');
             Log::error('ProcessAlgorithmComparison: solver connection failed', [
                 'comparison_report_id' => $report->id,
                 'school_term_id' => $term->id,
@@ -244,6 +316,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
 
         if (! $response->successful()) {
             $report->update(['status' => 'failed']);
+            $this->markStateError($idempotencyKey, 'Solver retornou HTTP ' . $response->status());
             Log::error('ProcessAlgorithmComparison: solver returned error', [
                 'comparison_report_id' => $report->id,
                 'school_term_id' => $term->id,
@@ -258,6 +331,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
 
         if (empty($jobId)) {
             $report->update(['status' => 'failed']);
+            $this->markStateError($idempotencyKey, 'Resposta do solver sem job_id');
             Log::error('ProcessAlgorithmComparison: solver response missing job_id', [
                 'comparison_report_id' => $report->id,
                 'school_term_id' => $term->id,
@@ -267,8 +341,21 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             return;
         }
 
-        // Indice secundario para que o webhook de comparacao consiga
-        // resolver job_id -> comparison_report_id no retorno assincrono.
+        DB::transaction(function () use ($idempotencyKey, $jobId) {
+            SolverJobState::where('idempotency_key', $idempotencyKey)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'job_id' => $jobId,
+                    'status' => 'solving',
+                    'progress' => 0,
+                    'message' => 'Job enviado ao solver',
+                    'started_at' => now(),
+                    'finished_at' => null,
+                ]);
+        });
+
+        // Indice secundario (compatibilidade) para que o webhook de comparacao
+        // tambem consiga resolver job_id -> comparison_report_id via cache.
         Cache::put(
             "comparison:job:{$jobId}",
             $report->id,
@@ -309,6 +396,7 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             ComparisonReport::where('id', $this->comparisonReportId)->update([
                 'status' => 'failed',
             ]);
+            $this->markStateError($this->comparisonIdempotencyKey($this->comparisonReportId), 'Execucao encerrada sem resposta do solver');
         }
 
         Cache::forget("comparison:running:{$this->schoolTermId}");
@@ -318,6 +406,24 @@ class ProcessAlgorithmComparison implements ShouldQueue, ShouldBeUnique
             'base_allocation_state_id' => $this->baseAllocationStateId,
             'error' => $exception->getMessage(),
         ]);
+    }
+
+    public function comparisonIdempotencyKey(int $reportId): string
+    {
+        return 'comparison-report:' . $reportId;
+    }
+
+    private function markStateError(string $idempotencyKey, string $message): void
+    {
+        DB::transaction(function () use ($idempotencyKey, $message) {
+            SolverJobState::where('idempotency_key', $idempotencyKey)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'error',
+                    'message' => $message,
+                    'finished_at' => now(),
+                ]);
+        });
     }
 
     /**

@@ -6,6 +6,7 @@ use App\Models\ClassSchedule;
 use App\Models\Room;
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -35,6 +36,19 @@ class DistributionFlowTest extends TestCase
         $user = User::factory()->create();
         $user->assignRole('Operador');
         return $this->actingAs($user);
+    }
+
+    private function seedState(SchoolTerm $term, string $jobId, string $status = 'solving', int $progress = 0): SolverJobState
+    {
+        return SolverJobState::create([
+            'job_id' => $jobId,
+            'idempotency_key' => 'distribution:' . $term->id . ':' . $jobId,
+            'job_type' => 'distribution',
+            'school_term_id' => $term->id,
+            'status' => $status,
+            'progress' => $progress,
+            'started_at' => now(),
+        ]);
     }
 
     /** @test */
@@ -174,6 +188,7 @@ class DistributionFlowTest extends TestCase
         $term = SchoolTerm::factory()->create();
         $room = Room::factory()->create();
 
+        $this->seedState($term, 'existing', 'solving', 50);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'existing',
             'status' => 'solving',
@@ -226,6 +241,7 @@ class DistributionFlowTest extends TestCase
     {
         $term = SchoolTerm::factory()->create();
 
+        $this->seedState($term, 'stop-123');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'stop-123',
             'status' => 'solving',
@@ -254,6 +270,7 @@ class DistributionFlowTest extends TestCase
     {
         $term = SchoolTerm::factory()->create();
 
+        $this->seedState($term, 'stop-456');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'stop-456',
             'status' => 'solving',
@@ -353,6 +370,7 @@ class DistributionFlowTest extends TestCase
         $term = SchoolTerm::factory()->create();
         $room = Room::factory()->create();
 
+        $this->seedState($term, 'old-cancelled', 'cancelled', 100);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'old-cancelled',
             'status' => 'cancelled',
@@ -381,6 +399,7 @@ class DistributionFlowTest extends TestCase
             'room_id' => null,
         ]);
 
+        $this->seedState($term, 'fallback-123');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'fallback-123',
             'status' => 'solving',
@@ -462,6 +481,7 @@ class DistributionFlowTest extends TestCase
             ],
         ]);
 
+        $this->seedState($term, 'compare-123', 'solving', 50);
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'compare-123',
             'status' => 'solving',
@@ -723,6 +743,7 @@ class DistributionFlowTest extends TestCase
             'dispatched_at' => now(),
         ]);
 
+        $this->seedState($term, 'split-class-123');
         Cache::put("allocation:{$term->id}", [
             'job_id' => 'split-class-123',
             'status' => 'solving',
