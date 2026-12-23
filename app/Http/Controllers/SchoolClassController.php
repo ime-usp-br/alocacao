@@ -19,7 +19,10 @@ use App\Models\Room;
 use App\Models\CourseInformation;
 use App\Models\Course;
 use App\Jobs\ProcessImportSchoolClasses;
+use App\Services\JobExecutionGuard;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Session;
 
 class SchoolClassController extends Controller
@@ -309,7 +312,34 @@ class SchoolClassController extends Controller
             abort(403);
         }
 
-        ProcessImportSchoolClasses::dispatch();
+        $schoolterm = SchoolTerm::getLatest();
+
+        if (! $schoolterm) {
+            Session::put("alert-danger", "Nenhum semestre disponível para importação.");
+            return redirect('/schoolclasses');
+        }
+
+        $dispatchUuid = (string) Str::uuid();
+        $idempotencyKey = 'import-school-classes:' . $schoolterm->id . ':' . $dispatchUuid;
+
+        try {
+            JobExecutionGuard::reserve(
+                'import',
+                $schoolterm->id,
+                $idempotencyKey,
+                null,
+                'Aguardando inicio da importacao'
+            );
+        } catch (\RuntimeException $e) {
+            Log::warning('SchoolClassController@import: importacao bloqueada por execucao ativa', [
+                'school_term_id' => $schoolterm->id,
+                'error' => $e->getMessage(),
+            ]);
+            Session::put("alert-warning", "Já existe uma importação em andamento para este semestre.");
+            return redirect('/schoolclasses');
+        }
+
+        ProcessImportSchoolClasses::dispatch($idempotencyKey);
 
         return redirect('/schoolclasses');
     }

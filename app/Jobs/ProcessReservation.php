@@ -3,25 +3,30 @@
 namespace App\Jobs;
 
 use Illuminate\Bus\Queueable;
-use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use romanzipp\QueueMonitor\Traits\IsMonitored;
 use App\Models\Requisition;
 use App\Models\Reservation;
 use App\Models\SchoolTerm;
 use App\Models\SchoolClass;
+use App\Models\SolverJobState;
+use App\Services\JobExecutionGuard;
 use App\Services\ReservationApiService;
 use Illuminate\Support\Facades\Log;
 use Exception;
 
-class ProcessReservation implements ShouldQueue, ShouldBeUnique
+class ProcessReservation implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels, IsMonitored;
 
     public $rooms;
+    public ?string $idempotencyKey = null;
+    public ?int $schoolTermId = null;
     private ReservationApiService $reservationApiService;
     private array $createdReservations = [];
     private array $processedSchoolClasses = [];
@@ -31,9 +36,12 @@ class ProcessReservation implements ShouldQueue, ShouldBeUnique
      *
      * @return void
      */
-    public function __construct($rooms)
+    public function __construct($rooms, ?string $idempotencyKey = null, ?int $schoolTermId = null)
     {
         $this->rooms = $rooms;
+        $this->idempotencyKey = $idempotencyKey;
+        $this->schoolTermId = $schoolTermId;
+        $this->onQueue('long');
     }
 
     public function progressCooldown(): int
@@ -42,7 +50,12 @@ class ProcessReservation implements ShouldQueue, ShouldBeUnique
     }
 
 
-    public $timeout = 999;
+    public $timeout = 780;
+
+    public function idempotencyKey(): string
+    {
+        return (string) $this->idempotencyKey;
+    }
 
     /**
      * Execute the job.
@@ -51,15 +64,92 @@ class ProcessReservation implements ShouldQueue, ShouldBeUnique
      */
     public function handle()
     {
+        $schoolterm = $this->resolveSchoolTerm();
+
+        if ($schoolterm === null) {
+            Log::warning('ProcessReservation: no school term available');
+
+            return;
+        }
+
+        $idempotencyKey = $this->resolveIdempotencyKey($schoolterm);
+
+        $state = SolverJobState::findByIdempotencyKey($idempotencyKey);
+
+        if ($state === null) {
+            $state = JobExecutionGuard::reserve(
+                'reservation',
+                $schoolterm->id,
+                $idempotencyKey,
+                null,
+                'Aguardando inicio das reservas'
+            );
+        }
+
+        if ($state->isTerminal()) {
+            Log::info('ProcessReservation: idempotent dispatch already completed', [
+                'school_term_id' => $schoolterm->id,
+                'state_id' => $state->id,
+                'status' => $state->status,
+            ]);
+
+            return;
+        }
+
+        $this->markProcessing($state, 'Reserva de salas iniciada');
+
+        try {
+            $result = $this->executeReservation($schoolterm, $state);
+            if ($result !== false) {
+                $this->markCompleted($state);
+            }
+
+            return $result;
+        } catch (\Throwable $e) {
+            $this->markStateError($state, 'Falha na reserva: ' . $e->getMessage());
+            throw $e;
+        }
+    }
+
+    public function failed(\Throwable $exception): void
+    {
+        $state = $this->idempotencyKey !== null
+            ? SolverJobState::findByIdempotencyKey($this->idempotencyKey)
+            : null;
+
+        if ($state === null) {
+            $schoolterm = $this->resolveSchoolTerm();
+            if ($schoolterm !== null) {
+                $state = SolverJobState::query()
+                    ->nonTerminal()
+                    ->where('job_type', 'reservation')
+                    ->where('school_term_id', $schoolterm->id)
+                    ->orderByDesc('id')
+                    ->first();
+            }
+        }
+
+        if ($state !== null && ! $state->isTerminal()) {
+            $this->markStateError($state, 'Execucao encerrada sem resposta: ' . $exception->getMessage());
+        }
+
+        Log::error('ProcessReservation: failed', [
+            'idempotency_key' => $this->idempotencyKey,
+            'error' => $exception->getMessage(),
+        ]);
+    }
+
+    private function executeReservation(SchoolTerm $schoolterm, SolverJobState $state)
+    {
         // Initialize the ReservationApiService
         $this->reservationApiService = app(ReservationApiService::class);
         
         $this->logJobStart();
         $this->queueProgress(0);
-
-        $schoolterm = SchoolTerm::getLatest();
-        $rooms_id = $this->rooms;
+        $this->recordProgress($state, 0, 'Verificando disponibilidade');
         
+        $rooms_id = $this->rooms;
+
         $schoolclasses = SchoolClass::whereBelongsTo($schoolterm)
             ->whereHas("room", function($query) use($rooms_id) {
                 $query->whereIn("id", $rooms_id);
@@ -90,11 +180,14 @@ class ProcessReservation implements ShouldQueue, ShouldBeUnique
                         "schedules" => $schoolclass->classschedules->toArray(),
                         "reason" => "Conflito de horário detectado"
                     ]);
+                    $this->markStateError($state, 'Conflito de horário detectado');
                     return false;
                 }
 
                 $n += 1;
-                $this->queueProgress(floor($n * 100 / $t));
+                $progress = (int) floor($n * 100 / $t);
+                $this->queueProgress($progress);
+                $this->recordProgress($state, $progress, 'Verificando disponibilidade');
                 $this->logProgressUpdate($n, $t, 'availability_check');
             }
 
@@ -105,17 +198,135 @@ class ProcessReservation implements ShouldQueue, ShouldBeUnique
                 $this->processSchoolClassReservation($schoolclass);
                 
                 $n += 1;
-                $this->queueProgress(floor($n * 100 / $t));
+                $progress = (int) floor($n * 100 / $t);
+                $this->queueProgress($progress);
+                $this->recordProgress($state, $progress, 'Criando reservas');
                 $this->logProgressUpdate($n, $t, 'reservation_creation');
             }
             
             $this->queueProgress(100);
+            $this->recordProgress($state, 100, 'Reservas finalizadas');
             $this->logJobCompletion();
             
         } catch (Exception $e) {
             $this->handleJobError($e);
             throw $e;
         }
+    }
+
+    private function resolveSchoolTerm(): ?SchoolTerm
+    {
+        if ($this->schoolTermId !== null) {
+            $term = SchoolTerm::find($this->schoolTermId);
+            if ($term !== null) {
+                return $term;
+            }
+        }
+
+        if ($this->idempotencyKey !== null) {
+            $state = SolverJobState::findByIdempotencyKey($this->idempotencyKey);
+            if ($state !== null) {
+                $term = SchoolTerm::find($state->school_term_id);
+                if ($term !== null) {
+                    return $term;
+                }
+            }
+        }
+
+        return SchoolTerm::getLatest();
+    }
+
+    private function resolveIdempotencyKey(SchoolTerm $schoolterm): string
+    {
+        if ($this->idempotencyKey !== null && $this->idempotencyKey !== '') {
+            return $this->idempotencyKey;
+        }
+
+        $active = SolverJobState::query()
+            ->nonTerminal()
+            ->where('job_type', 'reservation')
+            ->where('school_term_id', $schoolterm->id)
+            ->orderByDesc('id')
+            ->first();
+
+        if ($active !== null) {
+            $this->idempotencyKey = $active->idempotency_key;
+
+            return $this->idempotencyKey;
+        }
+
+        $this->idempotencyKey = 'reservation:' . $schoolterm->id . ':' . (string) Str::uuid();
+
+        return $this->idempotencyKey;
+    }
+
+    private function markProcessing(SolverJobState $state, string $message): void
+    {
+        DB::transaction(function () use ($state, $message) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'processing',
+                    'message' => $message,
+                    'started_at' => $state->started_at ?: now(),
+                    'finished_at' => null,
+                ]);
+        });
+
+        $state->refresh();
+    }
+
+    private function recordProgress(SolverJobState $state, int $progress, ?string $message = null): void
+    {
+        $progress = max(0, min(100, $progress));
+
+        DB::transaction(function () use ($state, $progress, $message) {
+            $data = [
+                'status' => 'processing',
+                'progress' => $progress,
+            ];
+
+            if ($message !== null) {
+                $data['message'] = $message;
+            }
+
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update($data);
+        });
+
+        $state->refresh();
+    }
+
+    private function markCompleted(SolverJobState $state): void
+    {
+        DB::transaction(function () use ($state) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'completed',
+                    'progress' => 100,
+                    'message' => 'Reservas concluidas',
+                    'finished_at' => now(),
+                ]);
+        });
+
+        $state->refresh();
+    }
+
+    private function markStateError(SolverJobState $state, string $message): void
+    {
+        DB::transaction(function () use ($state, $message) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'error',
+                    'message' => $message,
+                    'finished_at' => now(),
+                ]);
+        });
+
+        $state->refresh();
     }
 
     /**
@@ -353,7 +564,7 @@ class ProcessReservation implements ShouldQueue, ShouldBeUnique
     private function logJobStart(): void
     {
         $this->logInfo('ProcessReservation job started', [
-            'job_id' => $this->job->getJobId() ?? 'unknown',
+            'job_id' => $this->job ? $this->job->getJobId() : 'unknown',
             'rooms_count' => count($this->rooms ?? []),
             'rooms' => $this->rooms,
             'use_api_service' => $this->shouldUseApiService(),

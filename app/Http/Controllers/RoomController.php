@@ -892,8 +892,35 @@ class RoomController extends Controller
             }
         }
 
+        $schoolterm = SchoolTerm::getLatest();
+
+        if (! $schoolterm) {
+            Session::put("alert-danger", "Nenhum semestre disponível para reserva.");
+            return back();
+        }
+
+        $dispatchUuid = (string) Str::uuid();
+        $idempotencyKey = 'reservation:' . $schoolterm->id . ':' . $dispatchUuid;
+
+        try {
+            JobExecutionGuard::reserve(
+                'reservation',
+                $schoolterm->id,
+                $idempotencyKey,
+                null,
+                'Aguardando inicio das reservas'
+            );
+        } catch (\RuntimeException $e) {
+            Log::warning('RoomController@reservation: reserva bloqueada por execucao ativa', [
+                'school_term_id' => $schoolterm->id,
+                'error' => $e->getMessage(),
+            ]);
+            Session::put("alert-warning", "Já existe uma reserva em andamento para este semestre.");
+            return back();
+        }
+
         // Only dispatch job if API is healthy (when API is enabled) or API is disabled (legacy mode)
-        ProcessReservation::dispatch($validated["rooms_id"]);
+        ProcessReservation::dispatch($validated["rooms_id"], $idempotencyKey);
 
         // AC5: Preserve exact feedback message - maintains existing user experience
         Session::put("alert-info", "As reservas no Urano estão sendo processadas.");

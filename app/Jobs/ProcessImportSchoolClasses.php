@@ -3,14 +3,17 @@
 namespace App\Jobs;
 
 use Illuminate\Bus\Queueable;
-use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use romanzipp\QueueMonitor\Traits\IsMonitored;
 use App\Models\SchoolTerm;
 use App\Models\SchoolClass;
+use App\Models\SolverJobState;
 use App\Models\Instructor;
 use App\Models\ClassSchedule;
 use App\Models\Priority;
@@ -19,19 +22,25 @@ use App\Models\CourseInformation;
 use App\Models\Fusion;
 use App\Models\Course;
 use App\Services\HistoricalEnrollmentService;
+use App\Services\JobExecutionGuard;
 
-class ProcessImportSchoolClasses implements ShouldQueue, ShouldBeUnique
+class ProcessImportSchoolClasses implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels, IsMonitored;
+
+    public ?string $idempotencyKey = null;
+    public ?int $schoolTermId = null;
 
     /**
      * Create a new job instance.
      *
      * @return void
      */
-    public function __construct()
+    public function __construct(?string $idempotencyKey = null, ?int $schoolTermId = null)
     {
-        //
+        $this->idempotencyKey = $idempotencyKey;
+        $this->schoolTermId = $schoolTermId;
+        $this->onQueue('long');
     }
 
     public function progressCooldown(): int
@@ -39,11 +48,11 @@ class ProcessImportSchoolClasses implements ShouldQueue, ShouldBeUnique
         return 1; 
     }
 
-    public $timeout = 999;
+    public $timeout = 780;
 
-    public function uniqueFor()
+    public function idempotencyKey(): string
     {
-        return 3600;
+        return (string) $this->idempotencyKey;
     }
 
     /**
@@ -53,11 +62,93 @@ class ProcessImportSchoolClasses implements ShouldQueue, ShouldBeUnique
      */
     public function handle()
     {
+        $schoolterm = $this->resolveSchoolTerm();
+
+        if ($schoolterm === null) {
+            Log::warning('ProcessImportSchoolClasses: no school term available');
+
+            return;
+        }
+
+        $idempotencyKey = $this->resolveIdempotencyKey($schoolterm);
+
+        $state = SolverJobState::findByIdempotencyKey($idempotencyKey);
+
+        if ($state === null) {
+            $state = JobExecutionGuard::reserve(
+                'import',
+                $schoolterm->id,
+                $idempotencyKey,
+                null,
+                'Aguardando inicio da importacao'
+            );
+        }
+
+        if ($state->isTerminal()) {
+            Log::info('ProcessImportSchoolClasses: idempotent dispatch already completed', [
+                'school_term_id' => $schoolterm->id,
+                'state_id' => $state->id,
+                'status' => $state->status,
+            ]);
+
+            return;
+        }
+
+        $this->markProcessing($state, 'Importacao de turmas iniciada');
+
+        try {
+            $this->executeImport($schoolterm, $state);
+            $this->markCompleted($state);
+        } catch (\Throwable $e) {
+            $this->markStateError($state, 'Falha na importacao: ' . $e->getMessage());
+            Log::error('ProcessImportSchoolClasses: failed', [
+                'school_term_id' => $schoolterm->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            throw $e;
+        }
+    }
+
+    public function failed(\Throwable $exception): void
+    {
+        $state = $this->idempotencyKey !== null
+            ? SolverJobState::findByIdempotencyKey($this->idempotencyKey)
+            : null;
+
+        if ($state === null) {
+            $schoolterm = $this->resolveSchoolTerm();
+            if ($schoolterm !== null) {
+                $state = SolverJobState::query()
+                    ->nonTerminal()
+                    ->where('job_type', 'import')
+                    ->where('school_term_id', $schoolterm->id)
+                    ->orderByDesc('id')
+                    ->first();
+            }
+        }
+
+        if ($state !== null && ! $state->isTerminal()) {
+            $this->markStateError($state, 'Execucao encerrada sem resposta: ' . $exception->getMessage());
+        }
+
+        Log::error('ProcessImportSchoolClasses: failed', [
+            'idempotency_key' => $this->idempotencyKey,
+            'error' => $exception->getMessage(),
+        ]);
+    }
+
+    protected function loadSchoolClasses(SchoolTerm $schoolterm): array
+    {
+        return SchoolClass::getFromReplicadoBySchoolTerm($schoolterm);
+    }
+
+    private function executeImport(SchoolTerm $schoolterm, SolverJobState $state): void
+    {
         $this->queueProgress(1);
+        $this->recordProgress($state, 1, 'Consultando turmas no Replicado');
 
-        $schoolterm = SchoolTerm::getLatest();
-
-        $turmas = SchoolClass::getFromReplicadoBySchoolTerm($schoolterm);
+        $turmas = $this->loadSchoolClasses($schoolterm);
 
         $this->queueProgress(10);
         $t = count($turmas);
@@ -155,7 +246,9 @@ class ProcessImportSchoolClasses implements ShouldQueue, ShouldBeUnique
                 }
             }
             $n += 1;
-            $this->queueProgress(10 + floor($n*70/$t));
+            $progress = 10 + (int) floor($n * 70 / max(1, $t));
+            $this->queueProgress($progress);
+            $this->recordProgress($state, $progress, 'Importando turmas');
         }
 
         $toleranciaMinutos = 20;
@@ -250,5 +343,121 @@ class ProcessImportSchoolClasses implements ShouldQueue, ShouldBeUnique
 
 
         $this->queueProgress(100);
+        $this->recordProgress($state, 100, 'Importacao finalizada');
+    }
+
+    private function resolveSchoolTerm(): ?SchoolTerm
+    {
+        if ($this->schoolTermId !== null) {
+            $term = SchoolTerm::find($this->schoolTermId);
+            if ($term !== null) {
+                return $term;
+            }
+        }
+
+        if ($this->idempotencyKey !== null) {
+            $state = SolverJobState::findByIdempotencyKey($this->idempotencyKey);
+            if ($state !== null) {
+                $term = SchoolTerm::find($state->school_term_id);
+                if ($term !== null) {
+                    return $term;
+                }
+            }
+        }
+
+        return SchoolTerm::getLatest();
+    }
+
+    private function resolveIdempotencyKey(SchoolTerm $schoolterm): string
+    {
+        if ($this->idempotencyKey !== null && $this->idempotencyKey !== '') {
+            return $this->idempotencyKey;
+        }
+
+        $active = SolverJobState::query()
+            ->nonTerminal()
+            ->where('job_type', 'import')
+            ->where('school_term_id', $schoolterm->id)
+            ->orderByDesc('id')
+            ->first();
+
+        if ($active !== null) {
+            $this->idempotencyKey = $active->idempotency_key;
+
+            return $this->idempotencyKey;
+        }
+
+        $this->idempotencyKey = 'import-school-classes:' . $schoolterm->id . ':' . (string) Str::uuid();
+
+        return $this->idempotencyKey;
+    }
+
+    private function markProcessing(SolverJobState $state, string $message): void
+    {
+        DB::transaction(function () use ($state, $message) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'processing',
+                    'message' => $message,
+                    'started_at' => $state->started_at ?: now(),
+                    'finished_at' => null,
+                ]);
+        });
+
+        $state->refresh();
+    }
+
+    private function recordProgress(SolverJobState $state, int $progress, ?string $message = null): void
+    {
+        $progress = max(0, min(100, $progress));
+
+        DB::transaction(function () use ($state, $progress, $message) {
+            $data = [
+                'status' => 'processing',
+                'progress' => $progress,
+            ];
+
+            if ($message !== null) {
+                $data['message'] = $message;
+            }
+
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update($data);
+        });
+
+        $state->refresh();
+    }
+
+    private function markCompleted(SolverJobState $state): void
+    {
+        DB::transaction(function () use ($state) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'completed',
+                    'progress' => 100,
+                    'message' => 'Importacao concluida',
+                    'finished_at' => now(),
+                ]);
+        });
+
+        $state->refresh();
+    }
+
+    private function markStateError(SolverJobState $state, string $message): void
+    {
+        DB::transaction(function () use ($state, $message) {
+            SolverJobState::whereKey($state->id)
+                ->whereNotIn('status', SolverJobState::TERMINAL_STATUSES)
+                ->update([
+                    'status' => 'error',
+                    'message' => $message,
+                    'finished_at' => now(),
+                ]);
+        });
+
+        $state->refresh();
     }
 }
