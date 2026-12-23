@@ -15,16 +15,25 @@ class SchoolTermFactory extends Factory
     protected $model = SchoolTerm::class;
 
     /**
+     * @var int
+     */
+    private static $sequence = 0;
+
+    /**
      * Define the model's default state.
      *
      * @return array
      */
     public function definition()
     {
+        $sequence = self::$sequence++;
+        $year = 2040 + intdiv($sequence, 2);
+        $period = ($sequence % 2 === 0) ? '1° Semestre' : '2° Semestre';
+
         return [
-            'year' => $this->faker->numberBetween(2020, 2030),
-            'period' => $this->faker->randomElement(['1° Semestre', '2° Semestre']),
-            'dtamaxres' => $this->faker->dateTimeBetween('+1 month', '+6 months')->format('d/m/Y'),
+            'year' => $year,
+            'period' => $period,
+            'dtamaxres' => ($period === '1° Semestre' ? '30/06/' : '30/11/') . $year,
         ];
     }
 

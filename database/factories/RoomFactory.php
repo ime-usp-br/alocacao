@@ -15,33 +15,29 @@ class RoomFactory extends Factory
     protected $model = Room::class;
 
     /**
+     * @var int
+     */
+    private static $sequence = 0;
+
+    /**
      * Define the model's default state.
      *
      * @return array
      */
     public function definition()
     {
+        $sequence = ++self::$sequence;
+        $patterns = [
+            'A' . (2000 + $sequence),
+            'B' . (2000 + $sequence),
+            'Auditório ' . $sequence,
+            'Sala ' . (2000 + $sequence),
+        ];
+
         return [
-            'nome' => $this->generateRoomName(),
+            'nome' => $patterns[$sequence % count($patterns)],
             'assentos' => $this->faker->numberBetween(20, 100),
         ];
-    }
-
-    /**
-     * Generate a realistic room name.
-     *
-     * @return string
-     */
-    private function generateRoomName()
-    {
-        $patterns = [
-            'A' . $this->faker->numberBetween(101, 299),
-            'B' . $this->faker->numberBetween(101, 299),
-            'Auditório ' . $this->faker->lastName(),
-            'Sala ' . $this->faker->numberBetween(1, 50),
-        ];
-
-        return $this->faker->randomElement($patterns);
     }
 
     /**
@@ -53,7 +49,7 @@ class RoomFactory extends Factory
     {
         return $this->state(function (array $attributes) {
             return [
-                'nome' => 'A' . $this->faker->numberBetween(101, 299),
+                'nome' => 'A' . (2000 + ++self::$sequence),
             ];
         });
     }
@@ -67,7 +63,7 @@ class RoomFactory extends Factory
     {
         return $this->state(function (array $attributes) {
             return [
-                'nome' => 'B' . $this->faker->numberBetween(101, 299),
+                'nome' => 'B' . (2000 + ++self::$sequence),
             ];
         });
     }
@@ -88,8 +84,14 @@ class RoomFactory extends Factory
                 'Auditório do InovaUSP'
             ];
 
+            $sequence = ++self::$sequence;
+            $name = $names[$sequence % count($names)];
+            if ($sequence > count($names)) {
+                $name .= ' ' . $sequence;
+            }
+
             return [
-                'nome' => $this->faker->randomElement($names),
+                'nome' => $name,
                 'assentos' => $this->faker->numberBetween(100, 300),
             ];
         });

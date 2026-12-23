@@ -17,26 +17,34 @@ class SchoolClassFactory extends Factory
     protected $model = SchoolClass::class;
 
     /**
+     * @var int
+     */
+    private static $sequence = 0;
+
+    /**
      * Define the model's default state.
      *
      * @return array
      */
     public function definition()
     {
-        $year = $this->faker->numberBetween(2020, 2030);
-        $semester = $this->faker->randomElement(['1', '2']);
-        $discipline = strtoupper($this->faker->lexify('???'));
-        $classNumber = $this->faker->numberBetween(10, 99);
+        $sequence = ++self::$sequence;
+        $year = 2040 + intdiv($sequence, 2);
+        $semester = ($sequence % 2 === 0) ? '1' : '2';
+        $discipline = chr(65 + ($sequence % 26))
+            . chr(65 + (intdiv($sequence, 26) % 26))
+            . chr(65 + (intdiv($sequence, 676) % 26));
+        $classNumber = 10 + ($sequence % 90);
 
         return [
             'codtur' => $year . $semester . $classNumber,
-            'tiptur' => $this->faker->randomElement(['Graduação', 'Pós Graduação']),
+            'tiptur' => ($sequence % 2 === 0) ? 'Graduação' : 'Pós Graduação',
             'nomdis' => $this->faker->sentence(3),
-            'coddis' => $discipline . $this->faker->numberBetween(100, 999),
-            'estmtr' => $this->faker->numberBetween(20, 80),
+            'coddis' => $discipline . (100 + ($sequence % 900)),
+            'estmtr' => 20 + ($sequence % 61),
             'externa' => false,
-            'dtainitur' => $this->faker->dateTimeBetween('-1 month', '+1 month')->format('d/m/Y'),
-            'dtafimtur' => $this->faker->dateTimeBetween('+2 months', '+6 months')->format('d/m/Y'),
+            'dtainitur' => ($semester === '1' ? '01/02/' : '01/08/') . $year,
+            'dtafimtur' => ($semester === '1' ? '30/06/' : '30/11/') . $year,
             'school_term_id' => SchoolTerm::factory(),
             'room_id' => Room::factory(),
             'fusion_id' => null,
