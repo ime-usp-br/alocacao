@@ -76,7 +76,6 @@ class DistributesRoomRequest extends FormRequest
             'solver_config.split_class_penalty' => 'nullable|numeric',
             'solver_config.split_cohort_penalty' => 'nullable|numeric',
             'solver_config.unassigned_penalty' => 'nullable|numeric',
-            'solver_config.priority_weight' => 'nullable|numeric',
 
             'solver_config.time_limit_seconds' => 'nullable|integer|min:1',
 

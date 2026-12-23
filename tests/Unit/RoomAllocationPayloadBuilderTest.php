@@ -329,7 +329,6 @@ class RoomAllocationPayloadBuilderTest extends TestCase
         $this->assertArrayHasKey('split_class_penalty', $payload['config']);
         $this->assertArrayHasKey('split_cohort_penalty', $payload['config']);
         $this->assertArrayHasKey('unassigned_penalty', $payload['config']);
-        $this->assertArrayHasKey('priority_weight', $payload['config']);
 
         $this->assertTrue($payload['config']['strict_capacity']);
         $this->assertFalse($payload['config']['block_b_restriction_for_pos']);
@@ -343,7 +342,6 @@ class RoomAllocationPayloadBuilderTest extends TestCase
         $this->assertEquals(97780.0, $payload['config']['split_class_penalty']);
         $this->assertEquals(9635.0, $payload['config']['split_cohort_penalty']);
         $this->assertEquals(1745715.0, $payload['config']['unassigned_penalty']);
-        $this->assertEquals(0.0, $payload['config']['priority_weight']);
 
         $this->assertIsFloat($payload['config']['waste_penalty']);
         $this->assertIsFloat($payload['config']['claustrophobia_penalty']);

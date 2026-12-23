@@ -68,7 +68,6 @@ return [
         'split_class_penalty' => (float) env('ROOM_ALLOCATION_SPLIT_CLASS_PENALTY', 97780.0),
         'split_cohort_penalty' => (float) env('ROOM_ALLOCATION_SPLIT_COHORT_PENALTY', 9635.0),
         'unassigned_penalty' => (float) env('ROOM_ALLOCATION_UNASSIGNED_PENALTY', 1745715.0),
-        'priority_weight' => (float) env('ROOM_ALLOCATION_PRIORITY_WEIGHT', 0.0),
         'time_limit_seconds' => (int) env('ROOM_ALLOCATION_TIME_LIMIT', 300),
     ],
 
