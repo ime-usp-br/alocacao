@@ -67,13 +67,49 @@ class AllocationWebhookTest extends TestCase
     /** @test */
     public function progress_webhook_rejects_invalid_token()
     {
-        $response = $this->withHeader('X-Webhook-Token', 'wrong')
-            ->postJson('/api/webhooks/allocation-progress', [
-                'job_id' => 'job-123',
-                'progress' => 50,
-            ]);
+        $payload = [
+            'job_id' => 'job-123',
+            'progress' => 50,
+        ];
 
-        $response->assertUnauthorized();
+        $this->postJson('/api/webhooks/allocation-progress', $payload)
+            ->assertUnauthorized();
+
+        $this->withHeader('X-Webhook-Token', 'wrong')
+            ->postJson('/api/webhooks/allocation-progress', $payload)
+            ->assertUnauthorized();
+
+        config(['alocacao.solver.api_token' => '']);
+        $this->withHeader('X-Webhook-Token', 'webhook-secret')
+            ->postJson('/api/webhooks/allocation-progress', $payload)
+            ->assertUnauthorized();
+    }
+
+    /** @test */
+    public function result_webhook_rejects_invalid_token()
+    {
+        $payload = [
+            'job_id' => 'job-456',
+            'status' => 'optimal',
+            'allocations' => [],
+        ];
+
+        $this->postJson('/api/webhooks/allocation-result', $payload)
+            ->assertUnauthorized();
+
+        $this->withHeader('X-Webhook-Token', 'wrong')
+            ->postJson('/api/webhooks/allocation-result', $payload)
+            ->assertUnauthorized();
+
+        config(['alocacao.solver.api_token' => '']);
+        $this->withHeader('X-Webhook-Token', 'webhook-secret')
+            ->postJson('/api/webhooks/allocation-result', $payload)
+            ->assertUnauthorized();
+
+        config(['alocacao.solver.api_token' => 'webhook-secret']);
+        $this->withWebhookToken()
+            ->postJson('/api/webhooks/allocation-result', $payload)
+            ->assertNotFound();
     }
 
     /** @test */

@@ -231,6 +231,33 @@ class ComparisonResultWebhookTest extends TestCase
     }
 
     /** @test */
+    public function result_webhook_rejects_invalid_token(): void
+    {
+        $payload = [
+            'job_id' => 'job-token-check',
+            'status' => 'optimal',
+            'allocations' => [],
+        ];
+
+        $this->postJson('/api/webhooks/comparison-result', $payload)
+            ->assertUnauthorized();
+
+        $this->withHeader('X-Webhook-Token', 'wrong')
+            ->postJson('/api/webhooks/comparison-result', $payload)
+            ->assertUnauthorized();
+
+        config(['alocacao.solver.api_token' => '']);
+        $this->withHeader('X-Webhook-Token', 'webhook-secret')
+            ->postJson('/api/webhooks/comparison-result', $payload)
+            ->assertUnauthorized();
+
+        config(['alocacao.solver.api_token' => 'webhook-secret']);
+        $this->withWebhookToken()
+            ->postJson('/api/webhooks/comparison-result', $payload)
+            ->assertNotFound();
+    }
+
+    /** @test */
     public function result_webhook_expands_fusion_children_via_database_collection(): void
     {
         // Cenario que expoe a assimetria original: o solver retorna apenas o

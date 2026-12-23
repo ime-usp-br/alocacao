@@ -81,6 +81,13 @@ class DistributionFlowTest extends TestCase
         $cached = Cache::get("allocation:{$term->id}");
         $this->assertNotNull($cached);
         $this->assertEquals('flow-123', $cached['job_id']);
+
+        Http::assertSent(function ($request) {
+            return $request->url() === 'http://solver.test/api/v1/solve'
+                && $request->method() === 'POST'
+                && $request->hasHeader('X-Webhook-Token', config('alocacao.solver.api_token'))
+                && $request->hasHeader('Accept', 'application/json');
+        });
     }
 
     /** @test */
@@ -259,7 +266,10 @@ class DistributionFlowTest extends TestCase
         $response->assertSessionHas('alert-info');
 
         Http::assertSent(function ($request) {
-            return $request->url() === 'http://solver.test/api/v1/jobs/stop-123/stop';
+            return $request->url() === 'http://solver.test/api/v1/jobs/stop-123/stop'
+                && $request->method() === 'POST'
+                && $request->hasHeader('X-Webhook-Token', config('alocacao.solver.api_token'))
+                && $request->hasHeader('Accept', 'application/json');
         });
 
         $cached = Cache::get("allocation:{$term->id}");
@@ -286,6 +296,13 @@ class DistributionFlowTest extends TestCase
 
         $response->assertRedirect();
         $response->assertSessionHas('alert-info');
+
+        Http::assertSent(function ($request) {
+            return $request->url() === 'http://solver.test/api/v1/jobs/stop-456/stop'
+                && $request->method() === 'POST'
+                && $request->hasHeader('X-Webhook-Token', config('alocacao.solver.api_token'))
+                && $request->hasHeader('Accept', 'application/json');
+        });
 
         $cached = Cache::get("allocation:{$term->id}");
         $this->assertEquals('cancelled', $cached['status']);
@@ -423,6 +440,13 @@ class DistributionFlowTest extends TestCase
 
         $response->assertRedirect();
         $response->assertSessionHas('alert-info');
+
+        Http::assertSent(function ($request) {
+            return $request->url() === 'http://solver.test/api/v1/jobs/fallback-123/result'
+                && $request->method() === 'GET'
+                && $request->hasHeader('X-Webhook-Token', config('alocacao.solver.api_token'))
+                && $request->hasHeader('Accept', 'application/json');
+        });
 
         $this->assertDatabaseHas('school_classes', [
             'id' => $class->id,

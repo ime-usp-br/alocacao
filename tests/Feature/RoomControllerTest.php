@@ -7,8 +7,13 @@ use App\Models\Fusion;
 use App\Models\Room;
 use App\Models\SchoolClass;
 use App\Models\SchoolTerm;
+use App\Models\SolverJobState;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -454,6 +459,134 @@ class RoomControllerTest extends TestCase
         // must NOT carry an extra empty <td> for sex.
         $this->assertSame(5, count($rows[2]), 'Continuation row 1 must have 5 cells (sex spanned out).');
         $this->assertSame(5, count($rows[3]), 'Continuation row 2 must have 5 cells (sex spanned out).');
+    }
+
+    /** @test */
+    public function stop_distribution_uses_configured_webhook_token_without_exposing_it()
+    {
+        $token = 'configured-stop-webhook-token';
+        config([
+            'alocacao.solver.url' => 'http://solver.test',
+            'alocacao.solver.api_token' => $token,
+        ]);
+
+        $term = SchoolTerm::factory()->create();
+        $room = Room::factory()->create();
+        $class = SchoolClass::factory()->create([
+            'school_term_id' => $term->id,
+            'room_id' => null,
+            'externa' => false,
+        ]);
+        $schedule = ClassSchedule::factory()->seg()->morning()->create();
+        $class->classschedules()->attach($schedule);
+
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+            $logged[] = $event->message . ' ' . json_encode($event->context);
+        });
+
+        Http::fake([
+            'http://solver.test/health' => Http::response(['status' => 'ok'], 200),
+            'http://solver.test/api/v1/solve' => Http::response(['job_id' => 'room-ctrl-stop-123'], 202),
+            'http://solver.test/api/v1/jobs/room-ctrl-stop-123/stop' => Http::response(['status' => 'ok'], 200),
+        ]);
+
+        $this->actingAsOperator();
+
+        $dispatchResponse = $this->patch('/rooms/distributes', ['rooms_id' => [$room->id]]);
+
+        $dispatchResponse->assertRedirect();
+        $dispatchResponse->assertSessionHas('alert-info');
+
+        Http::assertSent(function ($request) use ($token) {
+            return $request->url() === 'http://solver.test/api/v1/solve'
+                && $request->method() === 'POST'
+                && $request->hasHeader('X-Webhook-Token', $token)
+                && $request->hasHeader('Accept', 'application/json');
+        });
+        $this->assertTokenNotExposed($token, $dispatchResponse);
+
+        $stopResponse = $this->post('/rooms/distribution/stop');
+
+        $stopResponse->assertRedirect();
+        $stopResponse->assertSessionHas('alert-info');
+
+        Http::assertSent(function ($request) use ($token) {
+            return $request->url() === 'http://solver.test/api/v1/jobs/room-ctrl-stop-123/stop'
+                && $request->method() === 'POST'
+                && $request->hasHeader('X-Webhook-Token', $token)
+                && $request->hasHeader('Accept', 'application/json');
+        });
+        $this->assertTokenNotExposed($token, $stopResponse);
+        $this->assertTokenNotInLogs($token, $logged);
+    }
+
+    /** @test */
+    public function fallback_distribution_uses_configured_webhook_token_without_exposing_it()
+    {
+        $token = 'configured-fallback-webhook-token';
+        config([
+            'alocacao.solver.url' => 'http://solver.test',
+            'alocacao.solver.api_token' => $token,
+        ]);
+
+        $term = SchoolTerm::factory()->create();
+        SolverJobState::create([
+            'job_id' => 'room-ctrl-fallback-123',
+            'idempotency_key' => 'distribution:' . $term->id . ':room-ctrl-fallback-123',
+            'job_type' => 'distribution',
+            'school_term_id' => $term->id,
+            'status' => 'solving',
+            'progress' => 0,
+            'started_at' => now(),
+        ]);
+        Cache::put("allocation:{$term->id}", [
+            'job_id' => 'room-ctrl-fallback-123',
+            'status' => 'solving',
+        ], now()->addHour());
+
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+            $logged[] = $event->message . ' ' . json_encode($event->context);
+        });
+
+        Http::fake([
+            'http://solver.test/api/v1/jobs/room-ctrl-fallback-123/result' => Http::response([
+                'job_id' => 'room-ctrl-fallback-123',
+                'status' => 'error',
+                'allocations' => [],
+            ], 200),
+        ]);
+
+        $this->actingAsOperator();
+
+        $response = $this->post('/rooms/distribution/fallback');
+
+        $response->assertRedirect();
+        $response->assertSessionHas('alert-danger');
+
+        Http::assertSent(function ($request) use ($token) {
+            return $request->url() === 'http://solver.test/api/v1/jobs/room-ctrl-fallback-123/result'
+                && $request->method() === 'GET'
+                && $request->hasHeader('X-Webhook-Token', $token)
+                && $request->hasHeader('Accept', 'application/json');
+        });
+        $this->assertTokenNotExposed($token, $response);
+        $this->assertTokenNotInLogs($token, $logged);
+    }
+
+    private function assertTokenNotExposed(string $token, $response): void
+    {
+        $this->assertStringNotContainsString($token, (string) $response->getContent());
+        $this->assertStringNotContainsString($token, (string) $response->headers->get('Location'));
+        $this->assertStringNotContainsString($token, json_encode(session()->all()));
+    }
+
+    private function assertTokenNotInLogs(string $token, array $logLines): void
+    {
+        foreach ($logLines as $line) {
+            $this->assertStringNotContainsString($token, $line);
+        }
     }
 
     /**
