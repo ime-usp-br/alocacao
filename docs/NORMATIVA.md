@@ -311,9 +311,3 @@
 ## 5. Riscos Residuais Ativos (`RRS-001` a `RRS-000`)
 
 _Nenhum item vigente neste ciclo._
-
-## Ajuste Normativo — DLB-005 (Ciclo 02, ETP-018)
-
-- **Data:** 2026-12-24 08:06:17
-- **Deliberação:** [C]
-- **Instrução:** Formalizar em deliberacao/plano a ampliacao de etapa.alvos da ETP-018 para incluir database/factories/SchoolClassFactory.php e database/factories/SchoolTermFactory.php, ajustando o ano-base para faixa <=2038 (ex.: 2028-2037) para sanar o conflito TIMESTAMP do MariaDB; e definir que ETP-018-volta-N-testes.log e exclusivo do cmd_etapa oficial, devendo as provas complementares (unitario ExampleTest sem banco e override SQLite) serem registradas em arquivo separado ETP-018-volta-N-comandos.log referenciado no resumo do implementador.
