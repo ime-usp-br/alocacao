@@ -6,7 +6,7 @@
 - **Data de consolidação:** 2026-12-20 13:01:43
 - **Deliberação de origem deste ciclo:** `docs/auditoria/consolidado/deliberacao-ciclo-02.md`
 - **Escopo da reforma deste ciclo:** 9 itens `DOS-xxx` homologados (`DOS-001`, `DOS-002`, `DOS-003`, `DOS-004`, `DOS-005`, `DOS-006`, `DOS-007`, `DOS-008`, `DOS-026`) para formalizar o contrato de integração do Laravel com a Skuld API e o `alocacao-solver` e os critérios de aceite vinculados a `DIR-001` a `DIR-013`.
-- **Regras ativas:** 1 `INV`, 11 `RGN`, 5 `DTC`, 11 `CTN` e 0 `RRS`
+- **Regras ativas:** 1 `INV`, 11 `RGN`, 5 `DTC`, 11 `CTN` e 2 `RRS`
 
 ## 1. Invariantes Canônicas Globais (`INV-001` a `INV-001`)
 
@@ -308,6 +308,24 @@
 - **Então:** Os testes de contrato cobrem Skuld, fallback, webhooks `401`/aceite, `X-Webhook-Token`, estados/`425`/erro e ausência de `priority_weight`; factories são determinísticas; a suíte passa sem regressões no MariaDB; e o pipeline bloqueante executa suíte, `composer audit`, `npm audit` e gates mínimos.
 - **DOS de origem:** `DOS-008`
 
-## 5. Riscos Residuais Ativos (`RRS-001` a `RRS-000`)
+## 5. Riscos Residuais Ativos (`RRS-001` a `RRS-002`)
 
-_Nenhum item vigente neste ciclo._
+### RRS-001 — Resumo da Volta 2 reincide em citações de linhas inexistentes do log anexado (FIS-001 da Volta 1 não resolvido)
+
+- **Vigência:** Ativo (Aceito no Ciclo 02, Fase 4)
+- **Etapa de origem:** `ETP-011` (Volta 2)
+- **Deliberação de aceite:** `DLB-003` ([B] aprovação com ressalva, canal terminal)
+- **Verificador de origem:** Conformidade Normativa, Escopo e Wiring Real
+- **Enunciado do risco:** O resumo do implementador (`docs/auditoria/consolidado/execucao/ETP-011-volta-2-resumo-implementador.md`) cita numeração de linhas divergente do log anexado `ETP-011-volta-2-testes.log` (ex.: progresso e resultado citados nas linhas 79/83/84, que no arquivo correspondem a passos do build Docker; as posições reais são 136/140/142). O conteúdo substantivo da prova (337 testes, 1219 asserções, exit 0) é verdadeiro e confirmado pelo log; o risco residual é exclusivamente de fidelidade de citação linha a linha em evidência documental, sem efeito em código, testes ou comportamento.
+- **Justificativa do aceite humano:** Implementação e wiring aprovados nos três eixos; suíte completa verde e determinística confirmada pelo log e pelo selo do orquestrador, com `STATUS_ANTI_REWARD_HACKING` aprovado; a imprecisão de numeração não afeta evidência substantiva já validada.
+- **Evidência completa:** `docs/auditoria/consolidado/riscos-residuais-ciclo-02.md` (RRS-001).
+
+### RRS-002 — Resumo da Volta 2 volta a citar linhas do log de teste que não existem no arquivo anexado (reincidência da mesma classe)
+
+- **Vigência:** Ativo (Aceito no Ciclo 02, Fase 4)
+- **Etapa de origem:** `ETP-011` (Volta 2)
+- **Deliberação de aceite:** `DLB-003` ([B] aprovação com ressalva, canal terminal)
+- **Verificador de origem:** Dados, Concorrência e Estabilidade
+- **Enunciado do risco:** Reincidência da mesma classe de imprecisão documental do `RRS-001`, agora pela terceira vez consecutiva: o resumo da Volta 2 de `ETP-011` descreve "últimas 80 linhas nas linhas 4-83" e cita progresso/resultado/exit nas linhas 79/83/84, enquanto o log anexado tem 145 linhas e os marcos reais estão nas linhas 136/140/142. Contadores, asserções e exit code permanecem fiéis ao arquivo; apenas a indexação de linhas é imprecisa.
+- **Justificativa do aceite humano:** Idêntica ao `RRS-001` (mesma deliberação `DLB-003`): sem efeito em código, testes ou evidência substantiva já validada.
+- **Evidência completa:** `docs/auditoria/consolidado/riscos-residuais-ciclo-02.md` (RRS-002).

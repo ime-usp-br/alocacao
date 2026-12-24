@@ -238,3 +238,9 @@ _Nenhum item neste ciclo._
 - **Autor:** ayrtondouglas (git: ayrtonnotrya)
 - **Timestamp:** 2026-12-20T13:01:43-03:00
 - **Justificativa:** Ciclo 02 implementa o contrato de integração Laravel-Skuld-solver definido na diretriz ativa.
+## Ajuste Normativo — DLB-005 (ETP-018)
+
+- **Deliberação:** [C]
+- **Instrução:** Formalizar em deliberacao/plano a ampliacao de etapa.alvos da ETP-018 para incluir database/factories/SchoolClassFactory.php e database/factories/SchoolTermFactory.php, ajustando o ano-base para faixa <=2038 (ex.: 2028-2037) para sanar o conflito TIMESTAMP do MariaDB; e definir que ETP-018-volta-N-testes.log e exclusivo do cmd_etapa oficial, devendo as provas complementares (unitario ExampleTest sem banco e override SQLite) serem registradas em arquivo separado ETP-018-volta-N-comandos.log referenciado no resumo do implementador.
+- **Data:** 2026-12-24 08:06:17
+
