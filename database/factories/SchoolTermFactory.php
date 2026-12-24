@@ -27,7 +27,7 @@ class SchoolTermFactory extends Factory
     public function definition()
     {
         $sequence = self::$sequence++;
-        $year = 2040 + intdiv($sequence, 2);
+        $year = 2028 + (intdiv($sequence, 2) % 10);
         $period = ($sequence % 2 === 0) ? '1° Semestre' : '2° Semestre';
 
         return [

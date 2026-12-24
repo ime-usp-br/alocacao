@@ -29,7 +29,7 @@ class SchoolClassFactory extends Factory
     public function definition()
     {
         $sequence = ++self::$sequence;
-        $year = 2040 + intdiv($sequence, 2);
+        $year = 2028 + (intdiv($sequence, 2) % 10);
         $semester = ($sequence % 2 === 0) ? '1' : '2';
         $discipline = chr(65 + ($sequence % 26))
             . chr(65 + (intdiv($sequence, 26) % 26))
