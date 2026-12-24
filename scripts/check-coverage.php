@@ -16,28 +16,55 @@ if (isset($options['help'])) {
     exit(0);
 }
 
-$minCoverage = isset($options['min-coverage']) ? (float)$options['min-coverage'] : 80.0;
+$minCoverageRaw = isset($options['min-coverage']) ? $options['min-coverage'] : '80';
+
+if (!is_string($minCoverageRaw) || trim($minCoverageRaw) === '' || !is_numeric($minCoverageRaw)) {
+    fwrite(STDERR, "❌ Invalid --min-coverage value: must be a number between 0 and 100\n");
+    exit(1);
+}
+
+$minCoverage = (float)$minCoverageRaw;
+
+if (!is_finite($minCoverage) || $minCoverage < 0.0 || $minCoverage > 100.0) {
+    fwrite(STDERR, sprintf("❌ Invalid --min-coverage value: %.2f (must be between 0 and 100)\n", $minCoverage));
+    exit(1);
+}
+
 $showDetails = isset($options['show-details']);
 
 echo "🧪 AC8: Validating Test Coverage\n";
 echo "================================\n";
 
-// Check if coverage files exist
+// Check if coverage files exist and are valid
 $coverageFiles = [
     'clover' => './coverage.xml',
     'text' => './coverage.txt'
 ];
 
 $missingFiles = [];
+$emptyFiles = [];
 foreach ($coverageFiles as $type => $file) {
-    if (!file_exists($file)) {
+    if (!is_file($file) || !is_readable($file)) {
         $missingFiles[] = $type . ' (' . $file . ')';
+    } elseif (filesize($file) === 0) {
+        $emptyFiles[] = $type . ' (' . $file . ')';
     }
 }
 
 if (!empty($missingFiles)) {
     echo "❌ Coverage files not found: " . implode(', ', $missingFiles) . "\n";
-    echo "Run tests with coverage first: ./vendor/bin/phpunit --coverage-clover coverage.xml\n";
+    echo "Run tests with coverage first: ./vendor/bin/phpunit --coverage-clover coverage.xml --coverage-text=coverage.txt\n";
+    exit(1);
+}
+
+if (!empty($emptyFiles)) {
+    echo "❌ Coverage files are empty: " . implode(', ', $emptyFiles) . "\n";
+    exit(1);
+}
+
+$textReport = file_get_contents($coverageFiles['text']);
+if ($textReport === false || stripos($textReport, 'Code Coverage Report') === false) {
+    echo "❌ Invalid text coverage report: " . $coverageFiles['text'] . "\n";
     exit(1);
 }
 
@@ -143,12 +170,32 @@ exit($overallCoverage >= $minCoverage ? 0 : 1);
  * Parse coverage data from Clover XML file
  */
 function parseCoverageFromClover($cloverFile) {
-    if (!file_exists($cloverFile)) {
+    if (!is_file($cloverFile) || !is_readable($cloverFile) || filesize($cloverFile) === 0) {
         return null;
     }
 
+    $previousUseErrors = libxml_use_internal_errors(true);
+    libxml_clear_errors();
     $xml = simplexml_load_file($cloverFile);
-    if ($xml === false) {
+    $xmlErrors = libxml_get_errors();
+    libxml_clear_errors();
+    libxml_use_internal_errors($previousUseErrors);
+
+    if ($xml === false || !empty($xmlErrors)) {
+        return null;
+    }
+
+    if ($xml->getName() !== 'coverage') {
+        return null;
+    }
+
+    $projects = $xml->xpath('/coverage/project');
+    if ($projects === false || count($projects) === 0) {
+        return null;
+    }
+
+    $fileNodes = $xml->xpath('//file');
+    if ($fileNodes === false || count($fileNodes) === 0) {
         return null;
     }
 
@@ -156,24 +203,39 @@ function parseCoverageFromClover($cloverFile) {
     $totalElements = 0;
     $coveredElements = 0;
 
-    foreach ($xml->xpath('//file') as $file) {
+    foreach ($fileNodes as $file) {
         $filename = (string)$file['name'];
-        $filename = str_replace(getcwd() . '/', '', $filename);
-        
-        $metrics = $file->metrics;
-        if ($metrics) {
-            $elements = (int)$metrics['elements'];
-            $covered = (int)$metrics['coveredelements'];
-            
-            $fileCoverage = $elements > 0 ? ($covered / $elements) * 100 : 0;
-            $files[$filename] = $fileCoverage;
-            
-            $totalElements += $elements;
-            $coveredElements += $covered;
+        if ($filename === '') {
+            return null;
         }
+        $filename = str_replace(getcwd() . '/', '', $filename);
+
+        $metrics = $file->metrics;
+        if (!$metrics) {
+            return null;
+        }
+        if (!isset($metrics['elements'], $metrics['coveredelements'])) {
+            return null;
+        }
+
+        $elements = (int)$metrics['elements'];
+        $covered = (int)$metrics['coveredelements'];
+        if ($elements < 0 || $covered < 0 || $covered > $elements) {
+            return null;
+        }
+
+        $fileCoverage = $elements > 0 ? ($covered / $elements) * 100 : 0;
+        $files[$filename] = $fileCoverage;
+
+        $totalElements += $elements;
+        $coveredElements += $covered;
     }
 
-    $overallCoverage = $totalElements > 0 ? ($coveredElements / $totalElements) * 100 : 0;
+    if ($totalElements <= 0) {
+        return null;
+    }
+
+    $overallCoverage = ($coveredElements / $totalElements) * 100;
 
     return [
         'overall' => $overallCoverage,

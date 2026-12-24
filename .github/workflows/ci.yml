@@ -1,0 +1,61 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Verificacao bloqueante
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar PHP para auditoria e gate de cobertura
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '7.4'
+          coverage: none
+          tools: composer:v2
+
+      - name: Configurar Node para auditoria de dependencias
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Executar suite oficial em MariaDB via Compose
+        run: make test
+
+      - name: Auditar dependencias PHP
+        run: make composer-audit
+
+      - name: Auditar dependencias Node
+        run: make npm-audit
+
+      - name: Provisionar driver de cobertura pcov na imagem de teste
+        run: |
+          docker run --name alocacao-cov-driver --user root --entrypoint bash alocacao-test:local -c '
+            set -euo pipefail
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential autoconf
+            pecl install pcov
+            docker-php-ext-enable pcov
+            printf "pcov.enabled=1\n" >> /usr/local/etc/php/conf.d/docker-php-ext-pcov.ini
+          '
+          docker commit alocacao-cov-driver alocacao-test:local
+          docker rm alocacao-cov-driver
+
+      - name: Gerar relatorios de cobertura contra MariaDB do Compose
+        run: |
+          docker compose -p alocacao-test -f docker-compose.test.yml run --name alocacao-coverage test vendor/bin/phpunit --colors=never --coverage-clover coverage.xml --coverage-text=coverage.txt
+          docker cp alocacao-coverage:/var/www/coverage.xml ./coverage.xml
+          docker cp alocacao-coverage:/var/www/coverage.txt ./coverage.txt
+          docker rm alocacao-coverage
+
+      - name: Validar gate de cobertura
+        run: make coverage-check

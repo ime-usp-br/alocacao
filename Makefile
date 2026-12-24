@@ -12,10 +12,10 @@ COMPOSE_TEST_PROJECT_NAME ?= alocacao-test
 export COMPOSE_PROJECT_NAME
 export APP_ENV
 
-.PHONY: help up down ps logs migrate seed test health shell config prod-check db-check backup-db restore-db
+.PHONY: help up down ps logs migrate seed test health shell config prod-check db-check backup-db restore-db ci composer-audit npm-audit coverage-check
 
 help:
-	@echo "Alvos: up down ps logs migrate seed test health shell config prod-check db-check backup-db restore-db"
+	@echo "Alvos: up down ps logs migrate seed test health shell config prod-check db-check backup-db restore-db ci composer-audit npm-audit coverage-check"
 	@echo "Variaveis do ambiente vem do shell ou do .env local (opcional). Em deploy, use o Portainer."
 
 config:
@@ -46,6 +46,21 @@ seed:
 
 test:
 	$(COMPOSE) -p "$(COMPOSE_TEST_PROJECT_NAME)" -f docker-compose.test.yml run --rm --build test
+
+composer-audit:
+	composer run audit
+
+npm-audit:
+	npm run audit
+
+coverage-check:
+	php scripts/check-coverage.php --min-coverage=80
+
+ci:
+	$(MAKE) test
+	$(MAKE) composer-audit
+	$(MAKE) npm-audit
+	$(MAKE) coverage-check
 
 health:
 	$(COMPOSE) exec -T app /var/www/scripts/healthcheck.sh

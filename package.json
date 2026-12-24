@@ -1,6 +1,7 @@
 {
     "private": true,
     "scripts": {
+        "audit": "npm audit --audit-level=high",
         "dev": "npm run development",
         "development": "mix",
         "watch": "mix watch",
