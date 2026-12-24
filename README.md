@@ -153,38 +153,15 @@ make shell
 
 ## Configuração da API Salas
 
-O sistema utiliza a **API Salas** para gerenciamento moderno de reservas, substituindo a escrita direta no banco Urano. A configuração é realizada através de variáveis de ambiente no arquivo `.env`.
-
-### Variáveis Obrigatórias
-
-```bash
-# URL da API Salas (produção)
-SALAS_API_URL=https://salas.ime.usp.br
-
-# Credenciais de acesso (usuário dedicado recomendado)
-SALAS_API_EMAIL=seu-email@ime.usp.br
-SALAS_API_PASSWORD=
-
-# Ativação da integração (padrão false em config/salas.php:47; .env.example:160 traz false)
-SALAS_USE_API=false
-```
+O sistema utiliza a **API Salas** para gerenciamento moderno de reservas, substituindo a escrita direta no banco Urano. As variáveis de ambiente (`SALAS_API_URL`, `SALAS_API_EMAIL`, `SALAS_API_PASSWORD`, `SALAS_USE_API` e demais chaves `SALAS_*`) têm definição única em [`.env.example`](.env.example); este guia remete a esse contrato e não duplica valores.
 
 ### Estratégia de Tratamento de Erros
 
 **⚠️ Importante**: com a integração ativa (`SALAS_USE_API=true`), o sistema implementa **erro explícito** quando a API Salas está indisponível:
-
-```bash
-# Chave configurável em config/salas.php:48 (padrão true; .env.example:161 traz false)
-# ProcessReservation::shouldFallbackOnError() retorna false fixo
-# (app/Jobs/ProcessReservation.php:345-349) e não lê esta chave.
-SALAS_FALLBACK_TO_URANO=false
-```
-
-**Comportamento:**
 - ✅ **API Disponível**: Reservas processadas normalmente via API Salas (quando `SALAS_USE_API=true`)
-- ❌ **API Indisponível**: Sistema informa erro explícito ao usuário e falha a operação; não há fallback automático para o Urano, pois `ProcessReservation::shouldFallbackOnError()` retorna `false` (`app/Jobs/ProcessReservation.php:345-349`), independentemente da chave `fallback_to_urano` (`config/salas.php:48`)
-- 📝 **Logs**: Todos os erros são registrados para monitoramento (`log_errors` padrão `true` em `config/salas.php:160`)
-- 🔔 **Notificações**: `notify_on_failure` tem padrão `false` (`config/salas.php:162`); administradores não são notificados por padrão, e o canal configurado é `log` (`config/salas.php:163`)
+- ❌ **API Indisponível**: Sistema informa erro explícito ao usuário e falha a operação; não há fallback automático para o Urano, pois `ProcessReservation::shouldFallbackOnError()` retorna `false` (`app/Jobs/ProcessReservation.php:556-560`). A chave legada `SALAS_FALLBACK_TO_URANO` (e `fallback_to_urano` em `config/salas.php`) não integra o contrato ativo.
+- 📝 **Logs**: Todos os erros são registrados para monitoramento (`SALAS_LOG_ERRORS`, padrão `true` em `config/salas.php:159`)
+- 🔔 **Notificações**: `SALAS_NOTIFY_FAILURES` tem padrão `false` (`config/salas.php:161`); administradores não são notificados por padrão, e o canal configurado é `log` (`config/salas.php:162`)
 
 ### Configurações Avançadas
 
@@ -213,23 +190,31 @@ Consulte o arquivo `.env.example` para documentação detalhada de todas as conf
 
 A funcionalidade **"Distribuir Turmas"** depende de um microserviço Python separado que executa o solver de otimização matemática (OR-Tools CP-SAT).
 
-### Configuração no `.env`
+### Configuração no `.env` e portas
 
-```bash
-# URL do microserviço Python
-ALOCACAO_SOLVER_URL=http://localhost:5000
+O contrato único de ambiente está em [`.env.example`](.env.example): `ALOCACAO_SOLVER_URL`, `ALOCACAO_SOLVER_API_TOKEN` (vazio; nunca versionar), `ALOCACAO_SOLVER_TIMEOUT`, `ALOCACAO_SOLVER_VERIFY_SSL` e as chaves `SKULD_URL`, `SKULD_API_VERSION`, `SKULD_API_KEY_QUERY` (vazio), `SKULD_TIMEOUT` e `SKULD_VERIFY_SSL`. Este guia remete ao `.env.example` e não redefine valores.
 
-# Token compartilhado enviado no cabeçalho X-Webhook-Token pelo dispatch
-# (ex.: app/Jobs/ProcessRoomDistribution.php:94); padrão vazio em .env.example:195
-ALOCACAO_SOLVER_API_TOKEN=
+- **Portas do solver:** `8001` em desenvolvimento e `8015` em produção (o solver fica fora do compose).
+- **Saúde:** `GET {ALOCACAO_SOLVER_URL}/health` com `Accept: application/json`; HTTP 2xx e `status == "ok"`.
+- **Envio:** `POST {ALOCACAO_SOLVER_URL}/api/v1/solve` com payload JSON, `Accept: application/json` e `X-Webhook-Token`; a resposta deve conter `job_id`.
+- **Controle:** `POST {ALOCACAO_SOLVER_URL}/api/v1/jobs/{job_id}/stop` e `GET {ALOCACAO_SOLVER_URL}/api/v1/jobs/{job_id}/result`, ambos com `Accept: application/json` e `X-Webhook-Token`.
+- **Payload:** schema `1.1.0` com lista fechada de chaves em `config`; o contrato não inclui `priority_weight` (nem a variável legada `ROOM_ALLOCATION_PRIORITY_WEIGHT`).
+- **Estado durável:** o ciclo de vida (`pending`, `solving`, `partial`, `completed`, `error`, `cancelled`, `timeout`) é persistido na tabela `solver_job_states` por `job_id`/`idempotency_key`, com reserva serializada e bloqueio de execuções concorrentes do mesmo semestre.
+- **Estados do resultado:** `optimal` e `feasible` concluem; `stopped` registra resultado parcial preservando alocações; `infeasible`, `error` e `SolveErrorResponse` falham sem aplicar alocações como sucesso; `GET .../result` retorna HTTP `425` enquanto o job ainda está em processamento.
 
-# Timeout para requisições de dispatch ao solver (segundos)
-ALOCACAO_SOLVER_TIMEOUT=60
-```
-
-> **Autenticação dos webhooks:** o token é enviado no cabeçalho `X-Webhook-Token`, mas a checagem correspondente está comentada nos três controladores (`app/Http/Controllers/AllocationProgressWebhookController.php:16-18`, `app/Http/Controllers/AllocationResultWebhookController.php:23-25`, `app/Http/Controllers/ComparisonResultWebhookController.php:37-39`) e as rotas `POST /api/webhooks/*` não exigem autenticação (`routes/api.php:24-31`).
+> **Autenticação dos webhooks:** o mesmo `ALOCACAO_SOLVER_API_TOKEN` é enviado no cabeçalho `X-Webhook-Token` nas requisições ao solver e exigido nos callbacks `POST /api/webhooks/allocation-progress`, `POST /api/webhooks/allocation-result` e `POST /api/webhooks/comparison-result`; token ausente ou divergente resulta em HTTP `401` (`app/Services/SolverResultService.php:26-41`). O solver não utiliza a variável `API_TOKEN`.
 
 > **Atenção:** sem o solver configurado e em execução, o botão "Distribuir Turmas" falhará com erro de conexão.
+
+### Skuld (predição de demanda)
+
+O contrato da Skuld está definido em `.env.example` (`SKULD_URL`, `SKULD_API_VERSION=v1`, `SKULD_API_KEY_QUERY` vazio, `SKULD_TIMEOUT`, `SKULD_VERIFY_SSL`).
+
+- **Endpoint:** `GET {SKULD_URL}/api/{SKULD_API_VERSION}/predict?ano_sem=YYYYX` (`ano_sem` no formato `YYYY` + período `1`/`2`), com `Accept: application/json` e `X-Skuld-Api-Key: <SKULD_API_KEY_QUERY>`.
+- **Mapeamento:** usa `capacidade_sugerida` como demanda, associada pela chave exata `coddis|codtur` (sem normalização); `estmtr` retornado pela Skuld serve apenas como baseline/diagnóstico.
+- **Fallback local:** erro HTTP, falha de rede ou resposta `200` vazia mantêm integralmente o `historical_estimation_method` configurado e o `estmtr` local, sem forçar `none`.
+- **Turma ausente em resposta `200`:** em produção e na comparação, usa o `estmtr` local bruto (sem estimativa histórica).
+- **Sem mutação local:** a previsão substitui a demanda apenas no payload do solver e nunca grava `estmtr` no banco local.
 
 ### Pesos de penalidade (calibrados via Machine Learning)
 
@@ -247,11 +232,11 @@ A hierarquia de prioridade resultante é (do maior peso para o menor):
 
 ### Subindo o solver localmente
 
-O solver é mantido em repositório separado. Para desenvolvimento local, você pode executá-lo via Docker (se disponível) ou Python diretamente:
+O solver é mantido em repositório separado. Para desenvolvimento local, use a porta `8001` (em produção, `8015`) e o token compartilhado configurado no `.env` deste sistema (`ALOCACAO_SOLVER_API_TOKEN`), sem a variável `API_TOKEN`:
 
 ```bash
 # Exemplo com Docker (ajuste a imagem conforme o repositório oficial)
-docker run -d -p 5000:5000 -e API_TOKEN=seu-token-seguro alocacao-solver
+docker run -d -p 8001:8001 alocacao-solver
 ```
 
 Consulte a documentação do repositório `alocacao-solver` para instruções detalhadas de instalação, dependências Python e variáveis de ambiente.
