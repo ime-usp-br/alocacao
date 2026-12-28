@@ -216,6 +216,8 @@ services:
       CONTAINER_ROLE: worker
     volumes:
       - storage:/var/www/storage
+    networks:
+      - web
     depends_on:
       app:
         condition: service_healthy
@@ -234,6 +236,8 @@ services:
       CONTAINER_ROLE: worker-long
     volumes:
       - storage:/var/www/storage
+    networks:
+      - web
     depends_on:
       app:
         condition: service_healthy
