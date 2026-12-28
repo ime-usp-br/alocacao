@@ -483,6 +483,62 @@ class RoomController extends Controller
         return back();
     }
 
+    public function distributionHealth()
+    {
+        if (! Auth::check() || ! Auth::user()->canView()) {
+            abort(403);
+        }
+
+        return response()->json([
+            'solver' => $this->checkServiceHealth(
+                (string) config('alocacao.solver.url'),
+                (bool) config('alocacao.solver.verify_ssl', true),
+                'solver'
+            ),
+            'skuld' => $this->checkServiceHealth(
+                (string) config('alocacao.skuld.url'),
+                (bool) config('alocacao.skuld.verify_ssl', true),
+                'skuld'
+            ),
+        ]);
+    }
+
+    private function checkServiceHealth(string $baseUrl, bool $verifySsl, string $service): array
+    {
+        $baseUrl = rtrim(trim($baseUrl), '/');
+
+        if ($baseUrl === '') {
+            return [
+                'status' => 'not_configured',
+                'http_status' => null,
+            ];
+        }
+
+        try {
+            $response = Http::withHeaders(['Accept' => 'application/json'])
+                ->timeout(5)
+                ->when(! $verifySsl, fn ($r) => $r->withoutVerifying())
+                ->get("{$baseUrl}/health");
+        } catch (\Throwable $e) {
+            Log::warning("RoomController@distributionHealth: {$service} health check failed", [
+                'base_url' => $baseUrl,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [
+                'status' => 'unreachable',
+                'http_status' => null,
+            ];
+        }
+
+        $healthy = $response->successful() && ($response->json('status') ?? '') === 'ok';
+
+        return [
+            'status' => $healthy ? 'ok' : 'error',
+            'http_status' => $response->status(),
+        ];
+    }
+
     public function stopDistribution(Request $request)
     {
         if(!Auth::check() or !Auth::user()->hasRole(["Administrador", "Operador"])){

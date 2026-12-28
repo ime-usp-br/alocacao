@@ -299,6 +299,11 @@ $tooltips = [
                 </button>
             </div>
             <div class="modal-body">
+                <div class="alert alert-light border mb-3" id="distributionHealthStatus" role="status" aria-live="polite">
+                    <span class="font-weight-bold mr-2">Saúde dos serviços:</span>
+                    <span id="health-solver" class="badge badge-secondary mr-2">Solver: verificando...</span>
+                    <span id="health-skuld" class="badge badge-secondary mr-2">Skuld: verificando...</span>
+                </div>
                 <p class="text-muted small mb-3">
                     Ajuste os parâmetros abaixo para esta execução do solver. Os valores não serão salvos no servidor.
                 </p>
@@ -807,9 +812,63 @@ $( function() {
         loadAllocationStates();
     });
 
+    function setServiceHealthBadge(selector, label, health) {
+        var status = health && health.status;
+        var $badge = $(selector).removeClass('badge-success badge-danger badge-secondary badge-warning');
+
+        if (status === 'ok') {
+            $badge.addClass('badge-success').text(label + ': Saudável');
+        } else if (status === 'error') {
+            var text = label + ': Indisponível';
+            if (health.http_status) {
+                text += ' (HTTP ' + health.http_status + ')';
+            }
+            $badge.addClass('badge-danger').text(text);
+        } else if (status === 'unreachable') {
+            $badge.addClass('badge-danger').text(label + ': Inacessível');
+        } else if (status === 'not_configured') {
+            $badge.addClass('badge-secondary').text(label + ': Não configurado');
+        } else {
+            $badge.addClass('badge-warning').text(label + ': Estado desconhecido');
+        }
+    }
+
+    var healthRequestSeq = 0;
+
+    function checkDistributionHealth() {
+        var seq = ++healthRequestSeq;
+        $('#health-solver').removeClass('badge-success badge-danger badge-secondary badge-warning')
+            .addClass('badge-secondary').text('Solver: verificando...');
+        $('#health-skuld').removeClass('badge-success badge-danger badge-secondary badge-warning')
+            .addClass('badge-secondary').text('Skuld: verificando...');
+
+        $.ajax({
+            url: "{{ route('rooms.distribution.health') }}",
+            dataType: 'json',
+            success: function(data) {
+                if (seq !== healthRequestSeq) {
+                    return;
+                }
+                setServiceHealthBadge('#health-solver', 'Solver', data.solver || null);
+                setServiceHealthBadge('#health-skuld', 'Skuld', data.skuld || null);
+            },
+            error: function() {
+                if (seq !== healthRequestSeq) {
+                    return;
+                }
+                $('#health-solver').removeClass('badge-success badge-danger badge-secondary badge-warning')
+                    .addClass('badge-danger').text('Solver: erro na verificação');
+                $('#health-skuld').removeClass('badge-success badge-danger badge-secondary badge-warning')
+                    .addClass('badge-danger').text('Skuld: erro na verificação');
+            }
+        });
+    }
+
     $('#solverConfigModal').on('shown.bs.modal', function () {
         $(this).find('[data-toggle="tooltip"]').tooltip();
+        checkDistributionHealth();
     }).on('hidden.bs.modal', function () {
+        healthRequestSeq++;
         $(this).find('[data-toggle="tooltip"]').tooltip('dispose');
     });
 

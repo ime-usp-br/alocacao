@@ -71,6 +71,7 @@ Route::get('/rooms/downloadReport', [RoomController::class, 'downloadReport'])->
 Route::patch('/rooms/{room}/allocate', [RoomController::class, 'allocate'])->name('rooms.allocate');
 Route::get('/rooms/compatible', [RoomController::class, 'compatible'])->name('rooms.compatible');
 Route::patch('/rooms/distributes', [RoomController::class, 'distributes'])->name('rooms.distributes');
+Route::get('/rooms/distribution/health', [RoomController::class, 'distributionHealth'])->name('rooms.distribution.health');
 Route::post('/rooms/distribution/stop', [RoomController::class, 'stopDistribution'])->name('rooms.distribution.stop');
 Route::post('/rooms/distribution/fallback', [RoomController::class, 'fallbackDistribution'])->name('rooms.distribution.fallback');
 Route::get('/rooms/dissociate/{schoolclass}', [RoomController::class, 'dissociate'])->name('rooms.dissociate');
